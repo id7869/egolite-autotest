@@ -62,11 +62,15 @@ export function parseLevelPrefix(ref) {
  * 若文件所在目录本身是「测试用例/用例/cases」，则用例目录 = 其父目录；
  * 否则用例目录 = 文件所在目录。
  */
-export function inferLevelDirs(caseFilePath) {
+export function inferLevelDirs(caseFilePath, options = {}) {
   const abs = path.resolve(caseFilePath);
   const fileDir = path.dirname(abs);
   const fileDirName = path.basename(fileDir).toLowerCase();
   const caseRoot = ['测试用例', '用例', 'cases'].includes(fileDirName) ? path.dirname(fileDir) : fileDir;
+
+  // 工作区边界：默认取工作区根（有 _meta.json/.git 的目录）或显式传入；
+  // 没有边界时只上溯到「文件系统根」——但绝不越过工作区去读别人的同名资产。
+  const boundary = options.boundary ? path.resolve(options.boundary) : findWorkspaceRoot(caseRoot);
 
   const dirs = [];
   let cursor = caseRoot;
@@ -74,9 +78,37 @@ export function inferLevelDirs(caseFilePath) {
     dirs.push({ level, dir: cursor });
     const next = path.dirname(cursor);
     if (next === cursor) break;
+    if (boundary && !isWithin(boundary, cursor)) break;
+    if (boundary && path.resolve(cursor) === boundary) {
+      // 到达工作区根：仍是有效层级（公共级），但不再向上
+      break;
+    }
     cursor = next;
   }
   return dirs;
+}
+
+/** 判断 child 是否位于 root 之内（含自身） */
+function isWithin(root, child) {
+  const rel = path.relative(root, child);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+/** 向上查找工作区根：含 _meta.json / .git 的最近目录；找不到返回 null */
+function findWorkspaceRoot(start) {
+  let cursor = path.resolve(start);
+  for (let i = 0; i < 8; i += 1) {
+    if (
+      fs.existsSync(path.join(cursor, '_meta.json')) ||
+      fs.existsSync(path.join(cursor, '.git'))
+    ) {
+      return cursor;
+    }
+    const next = path.dirname(cursor);
+    if (next === cursor) break;
+    cursor = next;
+  }
+  return null;
 }
 
 function readDirSafe(dir) {
@@ -127,11 +159,11 @@ function matchDataset(fileBase, name) {
  * @param {{caseFilePath:string, kind:'semantics'|'datasets', ref:string}} input
  * @returns {{name:string, path:string, level:{id:string,label:string,rank:number}, shadowed:Array<{path:string,level:string}>}}
  */
-export function resolveAsset({ caseFilePath, kind, ref }) {
+export function resolveAsset({ caseFilePath, kind, ref, workspaceRoot }) {
   const { levelId, name } = parseLevelPrefix(ref);
   if (!name) throw new AssetError('ASSET_NAME_EMPTY', '资产引用为空');
 
-  const levelDirs = inferLevelDirs(caseFilePath);
+  const levelDirs = inferLevelDirs(caseFilePath, workspaceRoot ? { boundary: workspaceRoot } : {});
   const ordered = levelId
     ? levelDirs.filter((d) => d.level.id === levelId)
     : levelDirs;
@@ -167,8 +199,8 @@ export function resolveAsset({ caseFilePath, kind, ref }) {
 }
 
 /** 列出用例可用的全部资产（按层级分组） */
-export function listAssets(caseFilePath) {
-  const levelDirs = inferLevelDirs(caseFilePath);
+export function listAssets(caseFilePath, options = {}) {
+  const levelDirs = inferLevelDirs(caseFilePath, options.workspaceRoot ? { boundary: options.workspaceRoot } : {});
   return levelDirs.map(({ level, dir }) => ({
     level,
     dir,

@@ -34,7 +34,7 @@ function evidenceImages(evidence) {
 }
 
 /** 证据里的绝对路径脱敏为文件名（报告可单文件分发，不泄露本机目录） */
-function redactEvidenceFiles(evidence) {
+export function redactEvidenceFiles(evidence) {
   if (!evidence) return evidence;
   const redact = (p) => (typeof p === 'string' ? path.basename(p) : p);
   const files = evidence.files
@@ -61,6 +61,8 @@ const STATUS_STYLE = {
   failed: { color: '#b42318', bg: '#fdecea', label: '失败' },
   error: { color: '#8a4b00', bg: '#fff4e5', label: '异常' },
   cancelled: { color: '#555', bg: '#eee', label: '取消' },
+  'soft-failed': { color: '#8a4b00', bg: '#fff4e5', label: '软失败' },
+  retrying: { color: '#8a4b00', bg: '#fff4e5', label: '重试中' },
 };
 
 function badge(status) {

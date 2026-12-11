@@ -51,14 +51,14 @@ ego lite（TaskSpace · snapshot · 交互 · CDP · handOff）
 
 ```
 src/
-├─ core/       框架契约（动作 79 / 断言 30 / StepIR / 数据集 / 套件 / 报告 / 视觉 / 工作区）
+├─ core/       框架契约（动作 80 / 断言 30 / StepIR / 数据集 / 套件 / 报告 / 视觉 / 工作区）
 ├─ parser/     NL 用例与业务语义解析
 ├─ assets/     资产层级解析 + 引用扫描
 ├─ server/     HTTP 服务 + 会话管理（方案 §3.1/§7.2）
 └─ ego/        执行器（spawn CLI / 运行时执行 / 事件泵 / 定位 / 断言）
 skills/nl-ego-test/   Agent skill（HTTP API 驱动）
 scripts/              回归、验证与 CI 门禁
-tests/                单测（81 项）与夹具
+tests/                单测（100 项）与夹具
 docs/                 方案、能力模型、实现审计、验证记录
 ```
 

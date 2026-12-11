@@ -63,7 +63,7 @@ node skills/nl-ego-test/scripts/api.mjs promote case_xxx steps.json
 
 每个步骤返回：
 - `status`：passed / failed / soft-failed / retrying
-- `error.category`：13 类之一（见 `references/error-categories.md`）
+- `error.category`：14 类之一（见 `references/error-categories.md`）
 - `escalation`：交互升级记录（R0→R3）
 - `evidence`：失败现场（snapshot / interactive / console / network / screenshot / files）
 - `degraded`：能力降级说明（如截图→快照）
@@ -88,7 +88,7 @@ skills/nl-ego-test/
 │  ├─ asset-hierarchy.md      # 数据集/语义的公共级与用例级、解析优先级、覆盖与影响面
 │  ├─ semantics.md            # 业务语义编写与引用
 │  ├─ step-ir.md              # 动作/断言/定位完整清单（由契约自动生成）
-│  ├─ error-categories.md     # 13 类错误与修复建议
+│  ├─ error-categories.md     # 14 类错误与修复建议
 │  ├─ ego-pitfalls.md         # ego 协议坑与规避
 │  ├─ human-handoff.md        # 人机接管规范
 │  ├─ evidence.md             # 证据采集与解读

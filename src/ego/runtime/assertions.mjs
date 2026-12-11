@@ -73,15 +73,17 @@ async function readActual(page, step, assertion, deps = {}) {
     // 视觉断言需要 PNG 与基线对比：不在页面内求值，交给执行器处理
     throw new AssertionError('visual 断言需由执行器处理（截图 + 基线比对）', { kind });
   }
+  // hidden/attached/detached 需要匹配不可见元素（否则语义定位族必然失败）
+  const includeHidden = kind === 'hidden' || kind === 'attached' || kind === 'detached';
   if (kind === 'rowCount') {
-    const css = await resolveCss(page, step.target);
+    const css = await resolveCss(page, step.target, { includeHidden: true });
     return withQuery(page, COUNT_SOURCE, css);
   }
   if (kind === 'row') {
     return readRowCell(page, step.target, assertion);
   }
 
-  const css = await resolveCss(page, step.target);
+  const css = await resolveCss(page, step.target, { includeHidden });
 
   if (kind === 'visible' || kind === 'hidden') {
     const visible = await withQuery(
@@ -209,7 +211,8 @@ async function readConsole(page, assertion, deps = {}) {
     return errors.length === 0;
   }
   const expected = String(assertion.expected ?? '');
-  return messages.some((m) => m.text.includes(expected));
+  const hit = messages.find((m) => m.text.includes(expected));
+  return hit ? hit.text : '';
 }
 
 async function readBusinessMessages(page, assertion) {
@@ -238,7 +241,8 @@ async function readBusinessMessages(page, assertion) {
     return hit === undefined ? true : false;
   }
   const expected = String(assertion.expected ?? '');
-  return messages.some((m) => m.includes(expected));
+  const hit = messages.find((m) => m.includes(expected));
+  return hit ?? '';
 }
 
 function compare(kind, actual, expected, assertion) {

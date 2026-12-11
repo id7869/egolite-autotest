@@ -104,3 +104,12 @@ test('能力矩阵统计', () => {
   assert.ok(summary.assertions >= 25);
   assert.ok(Object.keys(summary.actionsByGroup).length >= 8);
 });
+
+test('StepIR 类型与范围校验', () => {
+  assert.equal(validateStep({ id: 's', action: 'goto', url: 'x', timeoutMs: 'abc' }).ok, false);
+  assert.equal(validateStep({ id: 's', action: 'waitForTimeout', ms: -1 }).ok, false);
+  assert.equal(validateStep({ id: 's', action: 'goto', url: 'x', retries: 1.5 }).ok, true);
+  assert.equal(validateStep({ id: 's', action: 'assert', target: {}, assert: { kind: 'text', expected: 'x' } }).ok, false);
+  assert.equal(validateStep({ id: 's', action: 'assert', target: { by: '' }, assert: { kind: 'text', expected: 'x' } }).ok, false);
+  assert.equal(validateStep({ id: 's', action: 'assert', assert: { kind: 'visual', name: 'x', maxDiffRatio: 'y' } }).ok, false);
+});

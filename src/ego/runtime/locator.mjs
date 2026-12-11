@@ -8,7 +8,9 @@
  * - 多候选按顺序尝试，命中即用；全部失败才报错。
  */
 
-export const MARK_ATTR = 'data-nltest';
+import { markBy, MARK_ATTR } from './mark.mjs';
+
+export { MARK_ATTR };
 
 export class LocatorError extends Error {
   constructor(code, message, details = {}) {
@@ -23,41 +25,47 @@ export class LocatorError extends Error {
  * 解析目标为 ego 可用的选择器。
  * @returns {Promise<{selector: string, css?: string, kind: string}>}
  */
-export async function resolveTarget(page, target) {
+export async function resolveTarget(page, target, options = {}) {
   const candidates = normalizeCandidates(target);
   if (candidates.length === 0) throw new LocatorError('LOCATOR_EMPTY', '定位器为空');
   const failures = [];
+  let ambiguous = null;
   for (const candidate of candidates) {
     try {
-      const resolved = await resolveCandidate(page, candidate);
+      const resolved = await resolveCandidate(page, candidate, options);
       if (resolved) return resolved;
     } catch (error) {
       failures.push({ candidate, message: String(error && error.message) });
+      if (error && error.code === 'LOCATOR_AMBIGUOUS') ambiguous = error;
     }
+  }
+  // 多命中是「收紧定位」信号，不能降级成 NOT_FOUND（否则 Agent 会改错方向）
+  if (ambiguous) {
+    throw new LocatorError('LOCATOR_AMBIGUOUS', ambiguous.message, { failures, ...(ambiguous.details ?? {}) });
   }
   throw new LocatorError('LOCATOR_NOT_FOUND', `全部候选均未命中：${JSON.stringify(candidates)}`, { failures });
 }
 
-/** 解析为纯 CSS（断言/取值用） */
-export async function resolveCss(page, target) {
-  const resolved = await resolveTarget(page, target);
+/** 解析为纯 CSS（断言/取值用）；role/xpath/href 等统一打标记 */
+export async function resolveCss(page, target, options = {}) {
+  const resolved = await resolveTarget(page, target, options);
   if (resolved.css) return resolved.css;
   if (resolved.selector.startsWith('loc=css:')) return resolved.selector.slice('loc=css:'.length);
   if (resolved.selector.startsWith('loc=href:')) {
-    return `[href="${cssEscapeString(resolved.selector.slice('loc=href:'.length))}"]`;
+    return markBy(page, 'href', { value: resolved.selector.slice('loc=href:'.length) }, options);
   }
-  // role/xpath 无法直接转 CSS：用标记兜底
-  return markBySelector(page, resolved.selector);
-}
-
-/**
- * 在指定作用域内求值（断言用）。
- * 普通元素：作用域是 document；frame 子元素：作用域是该 iframe 的 contentDocument。
- * 返回 { scope: 'document'|'frame', css }。
- */
-export async function resolveScope(page, target) {
-  const resolved = await resolveTarget(page, target);
-  return { scope: resolved.kind === 'frame' ? 'frame' : 'document', css: resolved.css };
+  if (resolved.selector.startsWith('loc=role:')) {
+    const spec = resolved.selector.slice('loc=role:'.length);
+    const m = spec.match(/^([^\[]+)(?:\[name(\*?)=?"(.*)"\])?$/);
+    return markBy(page, 'role', {
+      role: (m?.[1] ?? '').trim(),
+      ...(m?.[3] !== undefined ? { name: m[3], exact: m[2] !== '*' } : {}),
+    }, options);
+  }
+  if (resolved.selector.startsWith('xpath=')) {
+    return markBy(page, 'xpath', { selector: resolved.selector.slice('xpath='.length) }, options);
+  }
+  throw new LocatorError('LOCATOR_UNSUPPORTED', `无法转换为 CSS：${resolved.selector}`);
 }
 
 function normalizeCandidates(target) {
@@ -70,7 +78,7 @@ function cssEscapeString(value) {
   return String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 }
 
-async function resolveCandidate(page, candidate) {
+async function resolveCandidate(page, candidate, options = {}) {
   const by = candidate.by;
   switch (by) {
     case 'css':
@@ -87,11 +95,11 @@ async function resolveCandidate(page, candidate) {
     case 'text':
     case 'alt':
     case 'title':
-      return resolveByMark(page, candidate);
+      return resolveByMark(page, candidate, options);
     case 'row':
-      return resolveRow(page, candidate);
+      return resolveRow(page, candidate, options);
     case 'frame':
-      return resolveInFrame(page, candidate);
+      return resolveInFrame(page, candidate, options);
     default:
       throw new LocatorError('LOCATOR_UNSUPPORTED', `不支持的定位族：${by}`);
   }
@@ -212,77 +220,9 @@ async function resolveRole(page, candidate) {
 }
 
 /** 通用：页面内匹配 → 打标记 → 返回 CSS */
-async function resolveByMark(page, candidate) {
-  const token = `t${Date.now().toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`;
-  const outcome = await page.evaluate(
-    (p) => {
-      const attr = p.attr;
-      const token = p.token;
-      const c = p.candidate;
-      const normalize = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
-      const exact = c.exact !== false;
-      const matches = (text, wanted) => {
-        const a = normalize(text);
-        const b = normalize(wanted);
-        return exact ? a === b : a.includes(b);
-      };
-      const isVisible = (el) => {
-        if (!el || !el.isConnected) return false;
-        const r = el.getBoundingClientRect();
-        const s = getComputedStyle(el);
-        return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none';
-      };
-      const value = c.text ?? c.value ?? c.testId;
-
-      let hits = [];
-      if (p.kind === 'testid') {
-        hits = [...document.querySelectorAll(`[data-testid="${CSS.escape(String(value))}"]`)];
-      } else if (p.kind === 'placeholder') {
-        hits = [...document.querySelectorAll('[placeholder]')].filter((el) =>
-          matches(el.getAttribute('placeholder'), value),
-        );
-      } else if (p.kind === 'alt') {
-        hits = [...document.querySelectorAll('[alt]')].filter((el) => matches(el.getAttribute('alt'), value));
-      } else if (p.kind === 'title') {
-        hits = [...document.querySelectorAll('[title]')].filter((el) => matches(el.getAttribute('title'), value));
-      } else if (p.kind === 'label') {
-        hits = [...document.querySelectorAll('[aria-label]')].filter((el) =>
-          matches(el.getAttribute('aria-label'), value),
-        );
-        if (hits.length === 0) {
-          for (const label of [...document.querySelectorAll('label')].filter((el) =>
-            matches(el.textContent, value),
-          )) {
-            const forId = label.getAttribute('for');
-            if (forId) {
-              const ctl = document.getElementById(forId);
-              if (ctl) hits.push(ctl);
-            }
-            const inner = label.querySelector('input,textarea,select');
-            if (inner) hits.push(inner);
-          }
-        }
-      } else {
-        // text：叶子节点匹配 → 取可交互祖先
-        const leaves = [...document.querySelectorAll('body *')].filter(
-          (el) => el.children.length === 0 && matches(el.textContent, value),
-        );
-        hits = leaves.map((el) => el.closest('button,a,[role="button"],label,li,td,th') ?? el);
-      }
-
-      hits = [...new Set(hits)].filter(isVisible);
-      if (hits.length === 0) return { ok: false, code: 'LOCATOR_NOT_FOUND' };
-      if (hits.length > 1) return { ok: false, code: 'LOCATOR_AMBIGUOUS', count: hits.length };
-      hits[0].setAttribute(attr, token);
-      return { ok: true };
-    },
-    { kind: candidate.by, candidate, token, attr: MARK_ATTR },
-  );
-
-  if (!outcome.ok) {
-    throw new LocatorError(outcome.code, `${candidate.by} 定位失败：${outcome.code}`, outcome);
-  }
-  const css = `[${MARK_ATTR}="${token}"]`;
+/** 通用：页面内匹配 → 打标记 → 返回 CSS（mark.mjs 统一实现） */
+async function resolveByMark(page, candidate, options = {}) {
+  const css = await markBy(page, candidate.by, candidate, options);
   return { selector: `loc=css:${css}`, css, kind: candidate.by };
 }
 
@@ -310,18 +250,27 @@ async function resolveRow(page, candidate) {
         return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none';
       };
       const tableSel = c.table ?? 'table';
-      const rows = [...document.querySelectorAll(tableSel)].flatMap((t) => [...t.querySelectorAll('tr')]);
+      const tables = [...document.querySelectorAll(tableSel)];
+      const rows = tables.flatMap((t) => [...t.querySelectorAll('tr')]);
       const key = normalize(c.key);
       const keyColumn = c.keyColumn;
+
+      const resolveColumnIndex = (tr) => {
+        if (keyColumn === undefined) return -1;
+        if (typeof keyColumn === 'number') return keyColumn;
+        // 字符串：优先按表头文本找列，找不到再按 key 列内容匹配
+        const table = tr.closest('table');
+        const heads = table ? [...table.querySelectorAll('thead th')].map((th) => normalize(th.textContent)) : [];
+        const fromHead = heads.findIndex((h) => h === keyColumn);
+        return fromHead;
+      };
 
       const rowHits = rows.filter((tr) => {
         const cells = [...tr.cells];
         if (keyColumn !== undefined) {
-          const idx =
-            typeof keyColumn === 'number'
-              ? keyColumn
-              : cells.findIndex((td) => normalize(td.textContent) === keyColumn);
-          return idx >= 0 && normalize(cells[idx]?.textContent) === key;
+          const idx = resolveColumnIndex(tr);
+          if (idx >= 0) return normalize(cells[idx]?.textContent) === key;
+          return normalize(tr.textContent).includes(key);
         }
         return normalize(tr.textContent).includes(key);
       });

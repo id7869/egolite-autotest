@@ -156,10 +156,6 @@ function crc32(buf) {
 
 /* ------------------------------- 差异计算 ------------------------------- */
 
-/**
- * 比较两张 PNG。
- * @returns {{ width, height, diffPixels, diffRatio, maxChannelDelta, diffImage: Buffer|null }}
- */
 export function comparePng(actualBuffer, baselineBuffer, options = {}) {
   const a = decodePng(actualBuffer);
   const b = decodePng(baselineBuffer);
@@ -215,11 +211,10 @@ export function comparePng(actualBuffer, baselineBuffer, options = {}) {
   };
 }
 
+
+
 /* ------------------------------- 基线存取 ------------------------------- */
 
-export function baselinePath(dir, name) {
-  return path.join(dir, `${name.replace(/[^\w一-龥-]+/g, '-')}.png`);
-}
 
 export function readBaseline(file) {
   if (!fs.existsSync(file)) return null;
@@ -237,8 +232,12 @@ export function writeBaseline(file, buffer) {
  */
 export function evaluateVisual(input) {
   const { actual, baseline, update = false, maxDiffRatio = 0, threshold = 0.1 } = input;
+  // update:true 必须能覆盖已有基线（否则「更新基线」是假能力）
+  if (update) {
+    return { status: baseline ? 'updated' : 'created', message: baseline ? '基线已更新' : '基线已创建', diffRatio: null };
+  }
   if (!baseline) {
-    return { status: update ? 'created' : 'missing', message: '基线不存在', diffRatio: null };
+    return { status: 'missing', message: '基线不存在（可用 update:true 创建）', diffRatio: null };
   }
   const diff = comparePng(actual, baseline, { threshold });
   const pass = diff.diffRatio <= maxDiffRatio;

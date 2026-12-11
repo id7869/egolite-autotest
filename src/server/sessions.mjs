@@ -12,7 +12,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { buildReport } from '../core/report.mjs';
+import { buildReport, redactEvidenceFiles } from '../core/report.mjs';
 
 export const SESSION_STATUSES = ['created', 'running', 'waiting_human', 'finished', 'cancelled', 'error'];
 
@@ -41,6 +41,8 @@ export class SessionManager {
     this.runner = options.runner;
     this.runsRoot = path.resolve(options.runsRoot ?? path.join(process.cwd(), 'runs'));
     this.maxSessions = options.maxSessions ?? 50;
+    // 并发上限：每个活跃会话 = 一个 ego Space/进程，必须有背压
+    this.maxActiveSessions = options.maxActiveSessions ?? 8;
     this.sessions = new Map();
     this.counter = 0;
     // 每会话串行队列：避免同一会话的并发请求交错执行（同一 Space 不能并行输入）
@@ -63,6 +65,10 @@ export class SessionManager {
 
   /** 创建会话（不启动浏览器；首次 addSteps 时才真正执行） */
   create({ casePath = null, spaceName = null, options = {} } = {}) {
+    const active = [...this.sessions.values()].filter((s) => ['created', 'running', 'waiting_human'].includes(s.status)).length;
+    if (active >= this.maxActiveSessions) {
+      throw new SessionError('SESSION_LIMIT', `活跃会话已达上限（${this.maxActiveSessions}），请先 finish/cancel 旧会话`);
+    }
     this.counter += 1;
     const id = `sess_${Date.now().toString(36)}_${this.counter}`;
     const session = {
@@ -123,8 +129,40 @@ export class SessionManager {
 
   get(id) {
     const s = this.sessions.get(id);
-    if (!s) throw new SessionError('SESSION_NOT_FOUND', `会话不存在：${id}`);
-    return s;
+    if (s) return s;
+    // 服务重启后从 runs/<id>/session.json 恢复只读会话（内存态不可继续执行）
+    const recovered = this.loadPersisted(id);
+    if (recovered) return recovered;
+    throw new SessionError('SESSION_NOT_FOUND', `会话不存在：${id}`);
+  }
+
+  /** 从落盘 session.json 恢复（仅用于查询/产物访问） */
+  loadPersisted(id) {
+    if (!/^sess_[A-Za-z0-9_]+$/.test(String(id))) return null;
+    const dir = path.join(this.runsRoot, id);
+    const file = path.join(dir, 'session.json');
+    if (!fs.existsSync(file)) return null;
+    try {
+      const stored = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const session = {
+        ...stored,
+        id,
+        dir,
+        options: stored.options ?? {},
+        steps: stored.steps ?? [],
+        submittedSteps: stored.submittedSteps ?? [],
+        runs: stored.runs ?? [],
+        cancelledRequested: false,
+        abort: new AbortController(),
+        error: stored.error ?? null,
+        handoff: stored.handoff ?? null,
+        status: stored.status === 'finished' || stored.status === 'cancelled' || stored.status === 'error' ? stored.status : 'finished',
+      };
+      this.sessions.set(id, session);
+      return session;
+    } catch {
+      return null;
+    }
   }
 
   /** 会话视图（对外） */
@@ -143,7 +181,9 @@ export class SessionManager {
       dir: session.dir,
       handoff: session.handoff,
       error: session.error,
-      steps: session.steps,
+      steps: session.steps.map((st) => (st.evidence
+        ? { ...st, evidence: redactEvidenceFiles(st.evidence) }
+        : st)),
       runs: session.runs,
     };
   }
@@ -244,7 +284,7 @@ export class SessionManager {
     }
     const result = await this.runner(
       [{ id: 'snapshot', action: 'snapshot', evidence: { snapshot: true } }],
-      { spaceName: session.spaceName, finish: false },
+      { spaceName: session.spaceName, finish: false, signal: session.abort.signal },
     );
     const step = result?.data?.steps?.[0];
     session.spaceId = result?.data?.spaceId ?? session.spaceId;
@@ -284,6 +324,8 @@ export class SessionManager {
 
   async #finishSession(id) {
     const session = this.get(id);
+    // 已取消的会话不得被 finish 成 finished/通过
+    if (session.status === 'cancelled') return this.view(session);
     try {
       await this.runner([], { spaceName: session.spaceName, finish: true });
     } catch {
@@ -302,10 +344,11 @@ export class SessionManager {
       fs.mkdirSync(session.dir, { recursive: true });
       const jsonl = session.steps.map((s) => JSON.stringify(s)).join('\n');
       fs.writeFileSync(path.join(session.dir, 'steps.jsonl'), jsonl, 'utf8');
-      // 报告：把会话包装成 buildReport 需要的结构（error 会话不得报 passed）
+      // 报告：把会话包装成 buildReport 需要的结构（error/空会话不得报 passed）
       const hasFailed = session.steps.some((s) => s.status === 'failed');
       const isError = session.status === 'error' || Boolean(session.error);
-      const overall = isError ? 'error' : hasFailed ? 'failed' : 'passed';
+      const isEmpty = session.steps.length === 0;
+      const overall = isError ? 'error' : hasFailed || isEmpty ? 'failed' : 'passed';
       const result = {
         name: session.casePath ?? session.spaceName,
         status: overall,
@@ -333,7 +376,14 @@ export class SessionManager {
               flaky: 0,
               durationMs: session.steps.reduce((sum, s) => sum + (s.durationMs ?? 0), 0),
             },
-            rows: [{ rowIndex: null, status: 'passed', attempts: 1, steps: session.steps }],
+            rows: [{
+              rowIndex: null,
+              status: overall,
+              attempts: 1,
+              steps: session.steps.map((st) => (st.evidence
+                ? { ...st, evidence: redactEvidenceFiles(st.evidence) }
+                : st)),
+            }],
           },
         ],
       };
@@ -386,7 +436,8 @@ export class SessionManager {
       fs.mkdirSync(session.dir, { recursive: true });
       const file = path.join(session.dir, 'session.json');
       const tmp = `${file}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(this.view(session), null, 2), 'utf8');
+      const snapshot = { ...this.view(session), dir: path.basename(session.dir), submittedSteps: session.submittedSteps };
+      fs.writeFileSync(tmp, JSON.stringify(snapshot, null, 2), 'utf8');
       fs.renameSync(tmp, file);
     } catch {
       // 产物落盘失败不影响执行

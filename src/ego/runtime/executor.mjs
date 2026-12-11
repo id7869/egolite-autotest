@@ -40,6 +40,9 @@ export async function run(input) {
     evidence: [],
     consoleErrors: [],
     consoleCapture: false,
+    pageAliases: new Map(),
+    fetchRules: [],
+    fetchTimer: null,
   };
 
   // 尽早开启 console 捕获（ego 默认隐藏 console）：必须在导航前开启，
@@ -164,9 +167,11 @@ async function executeStep(ctx, step, record) {
     // ---------------------------------------------------------------- 导航
     case 'goto':
       await page.goto(step.url, { timeout: step.timeoutMs ?? DEFAULT_NAV_TIMEOUT_MS });
+      resetConsoleErrors(ctx);
       return;
     case 'reload':
       await page.reload({ timeout: step.timeoutMs ?? DEFAULT_NAV_TIMEOUT_MS });
+      resetConsoleErrors(ctx);
       return;
     case 'goBack':
       await page.evaluate(() => history.back());
@@ -182,9 +187,11 @@ async function executeStep(ctx, step, record) {
     case 'dblclick':
     case 'rightclick':
     case 'hover':
-    case 'check':
-    case 'uncheck':
       return interact(ctx, step, record, action);
+    case 'check':
+      return checkAction(ctx, step, record, true);
+    case 'uncheck':
+      return checkAction(ctx, step, record, false);
 
     case 'fill':
       return fillWithVerify(ctx, step, record);
@@ -252,7 +259,13 @@ async function executeStep(ctx, step, record) {
       await page.keyboard.insertText(step.value);
       return;
     case 'paste':
-      await page.keyboard.paste(step.value);
+      try {
+        await page.keyboard.paste(step.value);
+      } catch (error) {
+        // 部分平台剪贴板不可用：降级为 insertText（不伪造成功，记录降级）
+        await page.keyboard.insertText(step.value);
+        record.degraded = { kind: 'paste', fallback: 'insertText', reason: String(error?.message ?? error).slice(0, 160) };
+      }
       return;
 
     // ---------------------------------------------------------------- 鼠标
@@ -287,23 +300,28 @@ async function executeStep(ctx, step, record) {
     // ---------------------------------------------------------------- 页面
     case 'newPage': {
       const p = await ctx.task.newPage();
-      if (step.label) p.label = step.label;
+      // ego 的 Page.label 是内部标识，不能改写（改了之后按 label 反查会失败）
+      if (step.label) ctx.pageAliases.set(step.label, p);
       ctx.setPage(p);
       ctx.rebindPump?.(p);
+      resetConsoleErrors(ctx);
       return;
     }
     case 'switchPage': {
       const all = await ctx.task.pages();
-      const hit = all.find((p) => p.label === step.label);
+      const alias = ctx.pageAliases.get(step.label);
+      const hit = alias ?? all.find((p) => p.label === step.label);
       if (!hit) throw new Error(`标签页不存在：${step.label}`);
       ctx.setPage(hit);
       ctx.rebindPump?.(hit);
+      resetConsoleErrors(ctx);
       return;
     }
     case 'closePage': {
-      const target = step.label
+      const alias = step.label ? ctx.pageAliases.get(step.label) : null;
+      const target = alias ?? (step.label
         ? (await ctx.task.pages()).find((p) => p.label === step.label)
-        : ctx.getPage();
+        : ctx.getPage());
       if (target) await target.close();
       const rest = await ctx.task.pages();
       if (rest.length > 0) ctx.setPage(rest[0]);
@@ -379,9 +397,17 @@ async function executeStep(ctx, step, record) {
     case 'waitForTimeout':
       await page.waitForTimeout(step.ms);
       return;
-    case 'waitForURL':
-      await page.waitForURL(step.pattern, { timeout: step.timeoutMs ?? DEFAULT_NAV_TIMEOUT_MS });
+    case 'waitForURL': {
+      const timeout = step.timeoutMs ?? DEFAULT_NAV_TIMEOUT_MS;
+      const pattern = String(step.pattern);
+      // 与 url 断言语义一致：无通配符时按「包含」等待；有 * / ? 时按 glob
+      if (/[*?]/.test(pattern)) {
+        await page.waitForURL(pattern, { timeout });
+      } else {
+        await page.waitForFunction((p) => location.href.includes(p), pattern, { timeout });
+      }
       return;
+    }
     case 'waitForResponse':
     case 'waitForRequest':
       await waitForNetwork(page, step, ctx.pump);
@@ -393,9 +419,24 @@ async function executeStep(ctx, step, record) {
       return;
     }
     case 'waitForPopup': {
-      const popup = await page.waitForEvent('popup', { timeout: step.timeoutMs ?? 10000 });
-      record.popup = { label: popup.label };
-      return;
+      // 轮询 task.pages()：兼容「点击已经打开弹窗」的顺序（ego 的 popup 事件不可靠）
+      const deadline = Date.now() + (step.timeoutMs ?? 10000);
+      while (Date.now() < deadline) {
+        const pages = await ctx.task.pages();
+        const current = ctx.getPage();
+        const fresh = pages.find((p) => p.label !== current.label);
+        if (fresh) {
+          ctx.setPage(fresh);
+          ctx.rebindPump?.(fresh);
+          resetConsoleErrors(ctx);
+          record.popup = { label: fresh.label };
+          return;
+        }
+        await page.waitForTimeout(200);
+      }
+      const err = new Error('等待弹窗超时');
+      err.code = 'TIMEOUT';
+      throw err;
     }
 
     // ---------------------------------------------------------------- 对话框
@@ -422,16 +463,33 @@ async function executeStep(ctx, step, record) {
 
     // ---------------------------------------------------------------- 网络
     case 'mockRoute': {
-      await page.cdp('Fetch.enable', { patterns: [{ urlPattern: step.pattern, requestStage: 'Request' }] });
-      // 注意：Fetch 拦截需要事件循环配合；这里只登记，由外部轮询处理
+      await ensureFetch(ctx, page);
+      ctx.fetchRules.push({
+        pattern: step.pattern,
+        status: step.status ?? 200,
+        body: step.body ?? '',
+        headers: step.headers ?? {},
+      });
       record.mockEnabled = true;
       return;
     }
-    case 'blockURLs':
-      await page.cdp('Network.setBlockedURLs', { urls: step.patterns });
+    case 'blockURLs': {
+      await ensureFetch(ctx, page);
+      for (const pattern of step.patterns ?? []) ctx.fetchRules.push({ pattern, abort: true });
+      record.blocked = step.patterns;
       return;
+    }
+    case 'unmockRoute': {
+      ctx.fetchRules = [];
+      if (ctx.fetchTimer) { clearInterval(ctx.fetchTimer); ctx.fetchTimer = null; }
+      await page.cdp('Fetch.disable', {}).catch(() => undefined);
+      record.mockEnabled = false;
+      return;
+    }
     case 'recordNetwork': {
-      const events = await page.events();
+      // 与事件泵共用缓冲（page.events() 是消耗式，直接调用会偷走泵的事件）
+      if (ctx.pump) await ctx.pump.flush().catch(() => undefined);
+      const events = ctx.pump ? ctx.pump.snapshot('network') : await page.events();
       record.network = normalizeNetwork(events);
       if (step.path) {
         const fs = await import('node:fs/promises');
@@ -559,11 +617,21 @@ async function executeStep(ctx, step, record) {
       });
       return;
     case 'setPermission':
-      await ctx.task.cdp('Browser.setPermission', {
-        permission: { name: step.permission },
-        setting: step.setting,
-        ...(step.origin ? { origin: step.origin } : {}),
-      });
+      try {
+        await ctx.task.cdp('Browser.setPermission', {
+          permission: { name: step.permission },
+          setting: step.setting,
+          ...(step.origin ? { origin: step.origin } : {}),
+        });
+      } catch (error) {
+        const message = String(error?.message ?? error);
+        if (/wasn't found|not found|not supported/i.test(message)) {
+          const err = new Error('当前 ego 版本不支持 Browser.setPermission（CDP 面缺失）');
+          err.code = 'CAPABILITY_UNAVAILABLE';
+          throw err;
+        }
+        throw error;
+      }
       return;
     case 'setClock':
       await page.cdp('Emulation.setVirtualTimePolicy', {
@@ -700,11 +768,20 @@ async function interact(ctx, step, record, action) {
   const timeout = step.timeoutMs ?? DEFAULT_ACTION_TIMEOUT_MS;
   const attempts = [];
 
+  // 无 verify 的点击类动作：用「DOM 变化 / 导航 / 网络 / 目标状态」做默认效果探测，
+  // 避免点了没反应也一路 passed（P1-4）。allowNoEffect:true 可显式放宽。
+  const probeEnabled = !step.verify && step.allowNoEffect !== true && ['click', 'rightclick', 'dblclick'].includes(action);
+  const withProbe = async (selector, fn) => {
+    const probe = probeEnabled ? await beginEffectProbe(page, selector) : null;
+    await fn();
+    if (!probeEnabled) return verifyEffect(page, step);
+    return probeHasEffect(page, ctx, probe);
+  };
+
   // R0: DOM 动作
   const resolved = await resolveTarget(page, step.target);
   try {
-    await performAction(page, resolved.selector, action, step);
-    if (await verifyEffect(page, step)) return;
+    if (await withProbe(resolved.selector, () => performAction(page, resolved.selector, action, step))) return;
     attempts.push({ round: 'R0', result: 'no-effect' });
   } catch (error) {
     attempts.push({ round: 'R0', result: error.message });
@@ -718,11 +795,11 @@ async function interact(ctx, step, record, action) {
     const pos = css ? await centerOf(page, css) : null;
     if (pos) {
       try {
-        await page.mouse.click(pos.x, pos.y, {
+        const ok = await withProbe(`loc=css:${css}`, () => page.mouse.click(pos.x, pos.y, {
           ...(action === 'rightclick' ? { button: 'right' } : {}),
           ...(action === 'dblclick' ? { clickCount: 2 } : {}),
-        });
-        if (await verifyEffect(page, step)) {
+        }));
+        if (ok) {
           record.escalation = attempts.concat({ round: 'R1', result: 'ok' });
           return;
         }
@@ -737,8 +814,8 @@ async function interact(ctx, step, record, action) {
   try {
     const ancestor = css ? await interactiveAncestor(page, css) : null;
     if (ancestor) {
-      await page.click(ancestor, { timeout });
-      if (await verifyEffect(page, step)) {
+      const ok = await withProbe(ancestor, () => page.click(ancestor, { timeout }));
+      if (ok) {
         record.escalation = attempts.concat({ round: 'R2', result: 'ok' });
         return;
       }
@@ -750,9 +827,11 @@ async function interact(ctx, step, record, action) {
 
   // R3: 键盘
   try {
-    await page.focus(resolved.selector, { timeout });
-    await page.keyboard.press('Enter');
-    if (await verifyEffect(page, step)) {
+    const ok = await withProbe(resolved.selector, async () => {
+      await page.focus(resolved.selector, { timeout });
+      await page.keyboard.press('Enter');
+    });
+    if (ok) {
       record.escalation = attempts.concat({ round: 'R3', result: 'ok' });
       return;
     }
@@ -811,6 +890,71 @@ async function performAction(page, selector, action, step) {
 }
 
 /** 效果校验：只有 step.verify 存在时才判定 */
+/** 点击前布设效果探针（DOM 变更 / URL / 目标状态） */
+async function beginEffectProbe(page, selector) {
+  const raw = String(selector ?? '').startsWith('loc=css:') ? String(selector).slice('loc=css:'.length) : String(selector ?? '');
+  const url = page.url();
+  const ok = await page.evaluate((sel) => {
+    try { window.__nlProbe?.obs?.disconnect(); } catch {}
+    const el = sel ? document.querySelector(sel) : null;
+    window.__nlProbe = {
+      count: 0,
+      url: location.href,
+      outer: el ? el.outerHTML : null,
+      checked: el && 'checked' in el ? Boolean(el.checked) : null,
+      connected: Boolean(el),
+      selector: sel,
+    };
+    const obs = new MutationObserver((ms) => { window.__nlProbe.count += ms.length; });
+    obs.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
+    window.__nlProbe.obs = obs;
+    return true;
+  }, raw).catch(() => false);
+  return ok ? { url, selector: raw } : null;
+}
+
+/** 效果判定：DOM 变更 / URL 变化 / 网络活动 / 目标状态变化；轮询窗口内任一发生即算生效 */
+async function probeHasEffect(page, ctx, probe) {
+  if (!probe) return true;
+  // 先排空缓冲再取基线，避免把点击前的历史网络事件算成本次效果
+  if (ctx.pump) await ctx.pump.flush().catch(() => undefined);
+  const netBefore = ctx.pump?.snapshot('network').length ?? 0;
+  const deadline = Date.now() + 1200;
+  let sawNetwork = false;
+  while (Date.now() < deadline) {
+    await page.waitForTimeout(150);
+    if (ctx.pump) {
+      await ctx.pump.flush().catch(() => undefined);
+      if ((ctx.pump.snapshot('network').length ?? 0) > netBefore) { sawNetwork = true; break; }
+    }
+    const state = await page.evaluate((sel) => {
+      const p = window.__nlProbe;
+      if (!p) return null;
+      const el = sel ? document.querySelector(sel) : null;
+      return {
+        count: p.count,
+        url: location.href,
+        startUrl: p.url,
+        outer: el ? el.outerHTML : null,
+        startOuter: p.outer,
+        checked: el && 'checked' in el ? Boolean(el.checked) : null,
+        startChecked: p.checked,
+        connected: Boolean(el),
+      };
+    }, String(probe.selector ?? '')).catch(() => null);
+    if (!state) {
+      // 页面在导航：URL 变了就是生效
+      if (page.url() !== probe.url) return true;
+      continue;
+    }
+    if (state.count > 0 || state.url !== state.startUrl) return true;
+    if (state.outer !== state.startOuter) return true;
+    if (state.startChecked !== null && state.checked !== state.startChecked) return true;
+    if (state.connected === false) return true;
+  }
+  return sawNetwork;
+}
+
 async function verifyEffect(page, step) {
   if (!step.verify) return true;
   const deadline = Date.now() + (step.verify.timeoutMs ?? 1500);
@@ -1252,6 +1396,103 @@ function sanitizeName(name) {
   return String(name).replace(/[^\w一-龥-]+/g, '-').slice(0, 40) || 'step';
 }
 
+/** 导航/切页后清空上一页的 console 错误（避免跨页污染 FRONTEND_MODULE_ERROR） */
+function resetConsoleErrors(ctx) {
+  ctx.consoleErrors.length = 0;
+  ctx.pump?.clear('console');
+}
+
+/** check / uncheck：先读状态，必要时再点；点完必须校验状态 */
+async function checkAction(ctx, step, record, desired) {
+  const page = ctx.getPage();
+  const css = await resolveCss(page, step.target);
+  const read = () => page.evaluate((raw) => {
+    const el = document.querySelector(raw);
+    if (!el) return null;
+    if (el.type === 'checkbox' || el.type === 'radio') return Boolean(el.checked);
+    const aria = el.getAttribute('aria-checked');
+    if (aria !== null) return aria === 'true';
+    return el.classList.contains('is-checked') || el.classList.contains('checked');
+  }, css);
+
+  const before = await read();
+  if (before === desired) {
+    record.noop = true;
+    return;
+  }
+  try {
+    await page.click(`loc=css:${css}`, { timeout: step.timeoutMs ?? DEFAULT_ACTION_TIMEOUT_MS });
+  } catch {
+    // 隐藏 input：点它的 label / 可交互祖先
+    await page.evaluate((raw) => {
+      const el = document.querySelector(raw);
+      const hit = el?.closest('label') ?? el?.parentElement;
+      if (hit) hit.click();
+    }, css);
+  }
+  await page.waitForTimeout(120);
+  const after = await read();
+  if (after !== desired) {
+    const err = new Error(`勾选状态未生效：期望 ${desired}，实际 ${after}`);
+    err.code = 'ACTION_NO_EFFECT';
+    throw err;
+  }
+}
+
+/** 开启 Fetch 拦截并启动规则循环（mock / block 共用） */
+async function ensureFetch(ctx, page) {
+  if (ctx.fetchTimer) return;
+  ctx.fetchPage = page;
+  await page.cdp('Fetch.enable', {
+    patterns: [{ urlPattern: '*', requestStage: 'Request' }],
+  });
+  ctx.fetchTimer = setInterval(() => { void drainFetch(ctx); }, 60);
+  if (typeof ctx.fetchTimer.unref === 'function') ctx.fetchTimer.unref();
+}
+
+/** 简易 glob → 正则（只支持 * 与 ?） */
+function globToRegExp(pattern) {
+  const escaped = String(pattern).replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.');
+  return new RegExp(`^${escaped}$`);
+}
+
+/** 消费 Fetch.requestPaused：命中规则则 fulfill/abort，否则放行 */
+async function drainFetch(ctx) {
+  const pump = ctx.pump;
+  const page = ctx.fetchPage ?? ctx.getPage();
+  if (!pump) return;
+  await pump.flush().catch(() => undefined);
+  const events = pump.snapshot('other').filter((e) => e.method === 'Fetch.requestPaused');
+  if (events.length === 0) return;
+  pump.clear('other');
+  for (const event of events) {
+    const requestId = event.params?.requestId;
+    const url = event.params?.request?.url ?? '';
+    if (!requestId) continue;
+    const rule = ctx.fetchRules.find((r) => {
+      try { return globToRegExp(r.pattern).test(url); } catch { return url.includes(String(r.pattern)); }
+    });
+    try {
+      if (rule?.abort) {
+        await page.cdp('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' });
+      } else if (rule) {
+        const headers = Object.entries({ 'content-type': 'application/json', ...(rule.headers ?? {}) })
+          .map(([name, value]) => ({ name, value: String(value) }));
+        await page.cdp('Fetch.fulfillRequest', {
+          requestId,
+          responseCode: rule.status ?? 200,
+          responseHeaders: headers,
+          body: Buffer.from(String(rule.body ?? ''), 'utf8').toString('base64'),
+        });
+      } else {
+        await page.cdp('Fetch.continueRequest', { requestId });
+      }
+    } catch {
+      // 请求可能已被浏览器取消；忽略
+    }
+  }
+}
+
 function normalizeNetwork(events) {
   return events
     .filter((e) => ['Network.requestWillBeSent', 'Network.responseReceived', 'Network.loadingFailed'].includes(e.method))
@@ -1293,6 +1534,10 @@ export function classifyError(error) {
   if (/timed out|timeout|EGO_DEADLINE/i.test(message)) return { ...base, category: 'TIMEOUT', retryable: true };
   if (/navigation|context was destroyed|frame was detached/i.test(message)) return { ...base, category: 'NAVIGATION', retryable: true };
   if (/net::ERR_|ECONN|ENOTFOUND|socket hang up/i.test(message)) return { ...base, category: 'NETWORK', retryable: true };
+  // 业务规则拦截（来自业务提示捕获/断言）
+  if (/业务规则|业务校验|不允许新增|不允许|请填写|请选择|已存在|无权限/.test(message)) {
+    return { ...base, category: 'BUSINESS_RULE', retryable: false };
+  }
   if (/\b40[13]\b|login|登录/i.test(message)) return { ...base, category: 'AUTH', retryable: false };
   if (/EGO_TASK_SPACE_USER_IN_CONTROL/.test(String(code))) return { ...base, category: 'HUMAN_CONTROL', retryable: false };
   if (/EGO_|ego-browser|page has been closed/i.test(message)) return { ...base, category: 'ENVIRONMENT', retryable: false };

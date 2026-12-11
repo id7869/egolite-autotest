@@ -7,7 +7,7 @@
 import { ACTIONS, ACTION_NAMES, ASSERT_ACTION } from './actions.mjs';
 import { ASSERTIONS, ASSERTION_KINDS } from './assertions.mjs';
 
-export const STEP_STATUSES = ['passed', 'failed', 'skipped', 'needs_human'];
+export const STEP_STATUSES = ['passed', 'failed', 'soft-failed', 'skipped', 'needs_human'];
 
 export class StepIrError extends Error {
   constructor(code, message, details = {}) {
@@ -52,12 +52,12 @@ export function validateStep(step) {
       } else {
         const meta = ASSERTIONS[kind];
         if (meta.target && !step.target) push('ASSERT_TARGET_REQUIRED', `断言 ${kind} 需要 target`, 'target');
+        if (step.target && !isValidTarget(step.target)) {
+          push('TARGET_INVALID', 'target 形状不合法（需要 by，或 candidates 数组）', 'target');
+        }
         // visual 的「期望」是基线文件，不需要 expected
         if (meta.expected !== undefined && kind !== 'visual' && step.assert.expected === undefined) {
           push('ASSERT_EXPECTED_REQUIRED', `断言 ${kind} 需要 expected`, 'assert.expected');
-        }
-        for (const field of meta.optional ?? []) {
-          if (['name', 'property', 'column', 'pattern', 'withinMs', 'since', 'expression', 'argument'].includes(field)) continue;
         }
         if (kind === 'attribute' && !step.assert.name) push('ASSERT_FIELD_REQUIRED', 'attribute 断言需要 name', 'assert.name');
         if (kind === 'css' && !step.assert.property) push('ASSERT_FIELD_REQUIRED', 'css 断言需要 property', 'assert.property');
@@ -67,8 +67,14 @@ export function validateStep(step) {
         if (kind === 'predicate' && !step.assert.expression) {
           push('ASSERT_FIELD_REQUIRED', 'predicate 断言需要 expression', 'assert.expression');
         }
-        if (kind === 'visual' && !step.assert.name) {
-          push('ASSERT_FIELD_REQUIRED', 'visual 断言需要 name（基线名）', 'assert.name');
+        if (kind === 'visual') {
+          if (!step.assert.name) push('ASSERT_FIELD_REQUIRED', 'visual 断言需要 name（基线名）', 'assert.name');
+          if (step.assert.maxDiffRatio !== undefined && typeof step.assert.maxDiffRatio !== 'number') {
+            push('ASSERT_FIELD_INVALID', 'visual.maxDiffRatio 必须是数字', 'assert.maxDiffRatio');
+          }
+          if (step.assert.threshold !== undefined && typeof step.assert.threshold !== 'number') {
+            push('ASSERT_FIELD_INVALID', 'visual.threshold 必须是数字', 'assert.threshold');
+          }
         }
       }
     }
@@ -86,6 +92,20 @@ export function validateStep(step) {
     if (value === undefined || value === null || value === '') {
       push('ACTION_FIELD_REQUIRED', `动作 ${action} 缺少字段：${field}`, field);
     }
+  }
+  // 字段类型校验（避免 'abc' 当 timeoutMs、负数当时长）
+  const NUMBER_FIELDS = ['timeoutMs', 'ms', 'x', 'y', 'deltaX', 'deltaY', 'clickCount', 'delayMs', 'width', 'height', 'deviceScaleFactor', 'maxAttempts', 'retries', 'budget', 'latitude', 'longitude', 'accuracy', 'quality', 'maxWidth', 'maxHeight', 'settleMs'];
+  for (const field of NUMBER_FIELDS) {
+    const value = step[field];
+    if (value === undefined) continue;
+    if (typeof value !== 'number' || Number.isNaN(value)) {
+      push('ACTION_FIELD_INVALID', `${field} 必须是数字`, field);
+    } else if ((field === 'timeoutMs' || field === 'ms' || field === 'delayMs' || field === 'settleMs' || field === 'quality') && value < 0) {
+      push('ACTION_FIELD_INVALID', `${field} 不能为负数`, field);
+    }
+  }
+  if (step.files !== undefined && (!Array.isArray(step.files) || step.files.length === 0)) {
+    push('ACTION_FIELD_INVALID', 'files 必须是非空数组', 'files');
   }
   if (step.target && !isValidTarget(step.target)) {
     push('TARGET_INVALID', 'target 形状不合法（需要 by，或 candidates 数组）', 'target');

@@ -11,14 +11,14 @@
 |---|---|
 | **框架服务（方案 §3.1/§7.2）** | ✅ Node 独立进程 + HTTP API，端点与方案逐条对应 |
 | **核心执行链路** | ✅ NL 解析 → StepIR → ego 执行 → 断言 → 结果 → 报告 |
-| **通用能力面** | ✅ 79 动作 / 30 断言 / 13 定位族 / 13 错误分类 |
+| **通用能力面** | ✅ 80 动作 / 30 断言 / 12 定位族 / 14 错误分类 |
 | **机制层** | ✅ 数据驱动 / 套件钩子 / 重试分级 / 报告嵌图 / 并行 / 视觉基线 / iframe / 软断言 / 录制 / 视频 |
 | **P0 补齐清单** | **8/8 完成** |
 | **P1 补齐清单** | **6/6 完成** |
 | **P2 增强** | **4/4 完成（P2-1 受环境限制时诚实降级）** |
 | **工程化** | ✅ CI 工作流 + 本地门禁脚本 |
 
-**验证基线**：单测 **89** 项全绿；通用回归 55 步；进阶套件 2/2（并发 2）；skill 自检 5/5；HTTP 服务真机端到端通过。
+**验证基线**：单测 **100** 项全绿；通用回归 83 步（82 通过 + 1 预期软失败）；进阶套件 2/2（并发 2）；skill 自检 5/5；HTTP 服务真机端到端通过。
 
 ---
 
@@ -69,7 +69,7 @@
 |---|---|---|---|
 | P1-1 | 数据集 files + table | ✅ | table 逐行；`{{附件:名}}`→绝对路径（越界/缺失报错）；单测 |
 | P1-2 | 跨系统多标签页 | ✅ | newPage/switchPage/closePage；真机验证 |
-| P1-3 | 错误分类 | ✅ | 13 类（含 `FRONTEND_MODULE_ERROR` systemDefect） |
+| P1-3 | 错误分类 | ✅ | 14 类（含 `BUSINESS_RULE` / `FRONTEND_MODULE_ERROR` systemDefect） |
 | P1-4 | 重试分级（transient/permanent） | ✅ | `classifyError.retryable` + `isRetryable`；ego 的 `transient` 优先；实测 TIMEOUT 重试 2 次、LOCATOR_NOT_FOUND 不重试 |
 | P1-5 | 报告 UI（时间线 + 证据预览） | ✅ | HTML 报告内嵌失败截图/视觉差异图（data URI）；升级记录/降级/证据 JSON |
 | P1-6 | 用例集目录同步 | ✅ | `src/core/workspace.mjs`；CLI `workspace scan/apply`；HTTP 端点；幂等单测 |
@@ -115,7 +115,7 @@
 ## 7. 复现验证
 
 ```bash
-# 单测（89 项）
+# 单测（100 项）
 node --test "tests/*.test.mjs"
 
 # CI 门禁（不含 ego）
@@ -151,4 +151,19 @@ node skills/nl-ego-test/scripts/api.mjs cases
 | 11 | 控制台摘要把 `soft-failed` 当根因，掩盖后续硬失败 | 优先选 `status==='failed'`，再回退；单测覆盖 |
 | 12 | （与 #5/#8 同源的重复确认） | 同上 |
 
-**回归验证**：修复后 `node --test "tests/*.test.mjs"` → **89 passed**；`node scripts/ci-check.mjs --with-ego` → 全绿；真机 HTTP 验证建会话返回 `spaceId/page`、`finish:true` 不死锁、非法路径 400。
+**回归验证**：修复后 `node --test "tests/*.test.mjs"` → **100 passed**；`node scripts/ci-check.mjs --with-ego` → 全绿；真机 HTTP 验证建会话返回 `spaceId/page`、`finish:true` 不死锁、非法路径 400。
+
+---
+
+## 9. 独立评审复修（2026-12-11，pi + Codex 两份报告）
+
+在两份独立报告（pi 静态+真机评审、Codex 单元→E2E 测试）之后，于 main 上重做了全部确认缺陷，未合并另一工作树分支。逐条修复与验证见
+[`docs/REVIEW-FIXES-2026-12-11.md`](REVIEW-FIXES-2026-12-11.md)。
+
+修复后基线：
+
+```
+node --test "tests/*.test.mjs"      → 100 passed
+node scripts/generic-regression.mjs → 83 步：82 通过 + 1 预期软失败，0 失败
+node scripts/ci-check.mjs --with-ego → 全绿
+```

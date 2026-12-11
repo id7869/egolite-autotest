@@ -24,7 +24,7 @@ export function parseArgs(text) {
  * @param {string} caseFile 用例文件绝对/相对路径
  * @param {(file:string)=>string} readUtf8 读取函数（便于测试注入）
  */
-export function buildPlan(caseFile, readUtf8) {
+export function buildPlan(caseFile, readUtf8, options = {}) {
   const read = readUtf8 ?? ((f) => fs.readFileSync(path.resolve(f), 'utf8').replace(/^﻿/, ''));
   const parsed = parseNlCase(read(caseFile), { sourcePath: path.resolve(caseFile) });
   const warnings = [...parsed.warnings];
@@ -32,7 +32,7 @@ export function buildPlan(caseFile, readUtf8) {
   const planSteps = [];
 
   const loadSemantic = (ref) => {
-    const resolved = resolveAsset({ caseFilePath: caseFile, kind: 'semantics', ref });
+    const resolved = resolveAsset({ caseFilePath: caseFile, kind: 'semantics', ref, workspaceRoot: options.workspaceRoot });
     if (semanticCache.has(resolved.path)) return { ...semanticCache.get(resolved.path), resolved };
     const semantic = parseSemantic(read(resolved.path), { sourcePath: resolved.path });
     semanticCache.set(resolved.path, semantic);

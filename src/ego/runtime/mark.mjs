@@ -1,0 +1,165 @@
+/**
+ * 通用「页面内匹配 → 打标记 → 返回 CSS」。
+ *
+ * 覆盖 ego 原生 `loc=` 之外的定位族，并统一处理：
+ * - 跨文档：主文档 + 同源 iframe（含嵌套），断言可查到 iframe 内的标记；
+ * - includeHidden：hidden/attached/detached 断言需要匹配不可见元素；
+ * - role/href/xpath 也能转成 CSS（动作与断言共用同一套语义）。
+ */
+
+export const MARK_ATTR = 'data-nltest';
+
+const ROLE_SELECTORS = {
+  button: 'button,[role="button"],input[type="button"],input[type="submit"]',
+  link: 'a[href],[role="link"]',
+  textbox: 'input:not([type]),input[type="text"],input[type="password"],textarea,[role="textbox"]',
+  checkbox: 'input[type="checkbox"],[role="checkbox"]',
+  radio: 'input[type="radio"],[role="radio"]',
+  combobox: 'select,[role="combobox"]',
+  heading: 'h1,h2,h3,h4,h5,h6,[role="heading"]',
+  img: 'img,[role="img"]',
+  table: 'table,[role="table"]',
+  row: 'tr,[role="row"]',
+  cell: 'td,[role="cell"],[role="gridcell"]',
+  dialog: 'dialog,[role="dialog"]',
+  menuitem: '[role="menuitem"]',
+  tab: '[role="tab"]',
+  listitem: 'li,[role="listitem"]',
+  paragraph: 'p,[role="paragraph"]',
+};
+
+/**
+ * @param {object} page ego Page
+ * @param {string} kind testid|placeholder|label|text|alt|title|href|role|xpath
+ * @param {object} candidate
+ * @param {{includeHidden?:boolean}} [options]
+ * @returns {Promise<string>} CSS 选择器（[data-nltest="..."]）
+ */
+export async function markBy(page, kind, candidate, options = {}) {
+  const token = `m${Date.now().toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`;
+  const outcome = await page.evaluate(
+    (p) => {
+      const normalize = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
+      const includeHidden = Boolean(p.includeHidden);
+      const visible = (el) => {
+        if (!el || !el.isConnected) return false;
+        if (includeHidden) return true;
+        const r = el.getBoundingClientRect();
+        const s = getComputedStyle(el);
+        return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none';
+      };
+      const docs = [];
+      const walk = (doc, depth) => {
+        if (!doc || depth > 4 || docs.includes(doc)) return;
+        docs.push(doc);
+        for (const f of doc.querySelectorAll('iframe, frame')) {
+          try { if (f.contentDocument) walk(f.contentDocument, depth + 1); } catch (e) {}
+        }
+      };
+      walk(document, 0);
+      const findAll = (selector) => docs.flatMap((doc) => {
+        try { return [...doc.querySelectorAll(selector)]; } catch (e) { return []; }
+      });
+
+      const c = p.candidate;
+      const attr = p.attr;
+      const token = p.token;
+      const exact = c.exact !== false;
+      const matches = (text, wanted) => {
+        const a = normalize(text);
+        const b = normalize(wanted);
+        return exact ? a === b : a.includes(b);
+      };
+      const value = c.text ?? c.value ?? c.testId;
+      let hits = [];
+
+      switch (p.kind) {
+        case 'testid':
+          hits = findAll(`[data-testid="${CSS.escape(String(value))}"]`);
+          break;
+        case 'placeholder':
+          hits = findAll('[placeholder]').filter((el) => matches(el.getAttribute('placeholder'), value));
+          break;
+        case 'alt':
+          hits = findAll('[alt]').filter((el) => matches(el.getAttribute('alt'), value));
+          break;
+        case 'title':
+          hits = findAll('[title]').filter((el) => matches(el.getAttribute('title'), value));
+          break;
+        case 'label': {
+          hits = findAll('[aria-label]').filter((el) => matches(el.getAttribute('aria-label'), value));
+          if (hits.length === 0) {
+            for (const label of [...document.querySelectorAll('label')].filter((el) => matches(el.textContent, value))) {
+              const forId = label.getAttribute('for');
+              if (forId) {
+                const ctl = document.getElementById(forId);
+                if (ctl) hits.push(ctl);
+              }
+              const inner = label.querySelector('input,textarea,select');
+              if (inner) hits.push(inner);
+            }
+          }
+          break;
+        }
+        case 'text': {
+          const leaves = findAll('body *').filter(
+            (el) => el.children.length === 0 && matches(el.textContent, value),
+          );
+          hits = leaves.map((el) => el.closest('button,a,[role="button"],label,li,td,th') ?? el);
+          break;
+        }
+        case 'href': {
+          const raw = String(value);
+          hits = findAll('a[href]').filter((el) => {
+            const hrefRaw = el.getAttribute('href') ?? '';
+            const abs = el.href ?? '';
+            return hrefRaw === raw || abs === raw || abs.endsWith(raw) || hrefRaw.includes(raw);
+          });
+          break;
+        }
+        case 'role': {
+          const selector = c.__roleSelector ?? `[role="${CSS.escape(String(c.role))}"]`;
+          hits = findAll(selector);
+          if (c.name !== undefined) {
+            const wanted = normalize(c.name);
+            hits = hits.filter((el) => {
+              const label = el.getAttribute('aria-label') ?? el.innerText ?? el.value ?? el.textContent ?? '';
+              const t = normalize(label);
+              return c.exact === false ? t.includes(wanted) : t === wanted;
+            });
+          }
+          break;
+        }
+        case 'xpath': {
+          const r = document.evaluate(String(c.selector), document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+          for (let i = 0; i < r.snapshotLength; i += 1) hits.push(r.snapshotItem(i));
+          break;
+        }
+        default:
+          return { ok: false, code: 'LOCATOR_UNSUPPORTED' };
+      }
+
+      hits = [...new Set(hits)].filter(visible);
+      if (hits.length === 0) return { ok: false, code: 'LOCATOR_NOT_FOUND' };
+      if (hits.length > 1) return { ok: false, code: 'LOCATOR_AMBIGUOUS', count: hits.length };
+      hits[0].setAttribute(attr, token);
+      return { ok: true };
+    },
+    {
+      kind,
+      candidate: { ...candidate, __roleSelector: ROLE_SELECTORS[candidate.role] },
+      token,
+      attr: MARK_ATTR,
+      includeHidden: Boolean(options.includeHidden),
+    },
+  );
+
+  if (!outcome?.ok) {
+    const code = outcome?.code ?? 'LOCATOR_NOT_FOUND';
+    const err = new Error(`${kind} 定位失败：${code}${outcome?.count ? `（命中 ${outcome.count} 个）` : ''}`);
+    err.code = code;
+    err.details = outcome ?? {};
+    throw err;
+  }
+  return `[${MARK_ATTR}="${token}"]`;
+}

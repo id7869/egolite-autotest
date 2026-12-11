@@ -231,20 +231,32 @@ test('附件解析：{{附件:名}} → 绝对路径', () => {
   const dir = fsx.mkdtempSync(pathx.join(osx.tmpdir(), 'nl-ego-files-'));
   fsx.writeFileSync(pathx.join(dir, 'a.png'), 'x');
   const steps = [{ id: 's1', action: 'setInputFiles', files: ['{{附件:a.png}}'] }];
-  const out = resolveAttachments(steps, dir);
-  assert.equal(out[0].files[0], pathx.join(dir, 'a.png'));
+  try {
+    const out = resolveAttachments(steps, dir);
+    assert.equal(out[0].files[0], pathx.join(dir, 'a.png'));
+  } finally {
+    fsx.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('附件解析：缺文件报 ASSET_NOT_FOUND', () => {
   const dir = fsx.mkdtempSync(pathx.join(osx.tmpdir(), 'nl-ego-files-'));
   const steps = [{ id: 's1', action: 'setInputFiles', files: ['{{附件:nope.png}}'] }];
-  assert.throws(() => resolveAttachments(steps, dir), (e) => e.code === 'ASSET_NOT_FOUND');
+  try {
+    assert.throws(() => resolveAttachments(steps, dir), (e) => e.code === 'ASSET_NOT_FOUND');
+  } finally {
+    fsx.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('附件解析：路径越界报 ASSET_INVALID', () => {
   const dir = fsx.mkdtempSync(pathx.join(osx.tmpdir(), 'nl-ego-files-'));
   const steps = [{ id: 's1', action: 'setInputFiles', files: ['{{附件:../escape.png}}'] }];
-  assert.throws(() => resolveAttachments(steps, dir), (e) => e.code === 'ASSET_INVALID');
+  try {
+    assert.throws(() => resolveAttachments(steps, dir), (e) => e.code === 'ASSET_INVALID');
+  } finally {
+    fsx.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('错误分类：可重试与不可重试', () => {
@@ -257,4 +269,35 @@ test('错误分类：可重试与不可重试', () => {
   assert.equal(isRetryable({ category: 'TIMEOUT' }), true);
   assert.equal(isRetryable({ category: 'TIMEOUT' }, { transient: false }), false, 'ego transient=false 优先');
   assert.equal(isRetryable({ category: 'ASSERTION_MISMATCH' }, { transient: true }), true, 'ego transient=true 优先');
+});
+
+test('执行器输入：stopOnFailure 与 strictSoft 透传', async () => {
+  const { buildExecutorInput } = await import('../src/ego/execute.mjs');
+  const input = buildExecutorInput([{ id: 's1', action: 'reload' }], { stopOnFailure: false, strictSoft: false });
+  assert.equal(input.stopOnFailure, false);
+  assert.equal(input.options.strictSoft, false);
+  const def = buildExecutorInput([{ id: 's1', action: 'reload' }], {});
+  assert.equal(def.stopOnFailure, true);
+});
+
+test('软断言：默认让用例失败，strictSoft:false 放宽', async () => {
+  const runner = async () => ({
+    data: {
+      steps: [{ id: 'x', action: 'assert', status: 'soft-failed', durationMs: 1, error: { category: 'ASSERTION_MISMATCH' } }],
+      failed: false,
+      softFailed: true,
+      softFailures: ['x'],
+    },
+  });
+  const strict = await runTest({ name: 't', steps: [{ id: 's1', action: 'reload' }] }, runner);
+  assert.equal(strict.status, 'failed', '默认严格：软失败让用例失败');
+  const loose = await runTest({ name: 't', steps: [{ id: 's1', action: 'reload' }], options: { strictSoft: false } }, runner);
+  assert.equal(loose.status, 'passed', 'strictSoft:false 仅记录');
+});
+
+test('视觉：update 覆盖已有基线', async () => {
+  const { evaluateVisual } = await import('../src/core/visual.mjs');
+  const actual = Buffer.from('x');
+  const r = evaluateVisual({ actual, baseline: Buffer.from('y'), update: true });
+  assert.equal(r.status, 'updated');
 });

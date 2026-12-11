@@ -490,3 +490,117 @@ test('HTTP：/api/cases 每次请求重新扫描（rescan 不被快照吞掉）'
     await app.close();
   }
 });
+
+
+/* ------------------------------- 安全与健壮性 ------------------------------- */
+
+import http from 'node:http';
+
+function rawRequest(port, { method = 'GET', path = '/', headers = {}, body = null } = {}) {
+  return new Promise((resolve) => {
+    const req = http.request({ host: '127.0.0.1', port, method, path, headers }, (res) => {
+      let text = '';
+      res.on('data', (c) => { text += c; });
+      res.on('end', () => resolve({ status: res.statusCode, body: text }));
+      res.on('error', () => resolve({ status: res.statusCode, body: text }));
+    });
+    req.on('error', (error) => resolve({ status: 0, error: error.code }));
+    if (body) req.write(body);
+    req.end();
+  });
+}
+
+test('HTTP：拒绝非本机 Host 与跨源 Origin', async () => {
+  const root = tmpDir();
+  const app = createFrameworkServer({ workspaceRoot: root, runsRoot: path.join(root, 'runs'), port: 0, runner: fakeRunner(() => ({})) });
+  const info = await app.listen();
+  const port = Number(new URL(info.url).port);
+  try {
+    const badHost = await rawRequest(port, { path: '/api/health', headers: { Host: 'evil.example.com' } });
+    assert.equal(badHost.status, 403);
+    const badOrigin = await rawRequest(port, { path: '/api/health', headers: { Origin: 'http://evil.example.com' } });
+    assert.equal(badOrigin.status, 403);
+    const ok = await rawRequest(port, { path: '/api/health', headers: { Origin: 'http://127.0.0.1:1234' } });
+    assert.equal(ok.status, 200);
+  } finally {
+    await app.close();
+  }
+});
+
+test('HTTP：非 JSON 写请求 415、坏 JSON 400、超大 413', async () => {
+  const root = tmpDir();
+  const app = createFrameworkServer({ workspaceRoot: root, runsRoot: path.join(root, 'runs'), port: 0, runner: fakeRunner(() => ({})) });
+  const info = await app.listen();
+  const port = Number(new URL(info.url).port);
+  try {
+    const text = await rawRequest(port, {
+      method: 'POST', path: '/api/sessions',
+      headers: { 'content-type': 'text/plain', 'content-length': 1 }, body: 'x',
+    });
+    assert.equal(text.status, 415);
+
+    const badJson = await rawRequest(port, {
+      method: 'POST', path: '/api/sessions',
+      headers: { 'content-type': 'application/json', 'content-length': 5 }, body: '{bad}',
+    });
+    assert.equal(badJson.status, 400);
+    assert.equal(JSON.parse(badJson.body).error.code, 'INVALID_JSON');
+
+    const huge = JSON.stringify({ x: 'a'.repeat(1024 * 1024 + 10) });
+    const big = await rawRequest(port, {
+      method: 'POST', path: '/api/sessions',
+      headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(huge) }, body: huge,
+    });
+    assert.equal(big.status, 413);
+  } finally {
+    await app.close();
+  }
+});
+
+test('会话：取消后 finish 不得变成 finished/通过', async () => {
+  const root = tmpDir();
+  const mgr = new SessionManager({ runner: fakeRunner(() => ({})), runsRoot: root });
+  const s = mgr.create({});
+  await mgr.cancel(s.id);
+  const done = await mgr.finishSession(s.id);
+  assert.equal(done.status, 'cancelled');
+});
+
+test('会话：空会话 finish 报告为 failed（0 步骤不能报通过）', async () => {
+  const root = tmpDir();
+  const mgr = new SessionManager({ runner: fakeRunner(() => ({})), runsRoot: root });
+  const s = mgr.create({});
+  await mgr.finishSession(s.id);
+  const report = JSON.parse(fs.readFileSync(path.join(s.dir, 'report.json'), 'utf8'));
+  assert.equal(report.status, 'failed');
+  assert.equal(report.stats.passed, 0);
+});
+
+test('会话：活跃会话上限返回 SESSION_LIMIT', async () => {
+  const root = tmpDir();
+  const mgr = new SessionManager({ runner: fakeRunner(() => ({})), runsRoot: root, maxActiveSessions: 1 });
+  mgr.create({});
+  assert.throws(() => mgr.create({}), (e) => e.code === 'SESSION_LIMIT');
+});
+
+test('会话：服务重启后可从 session.json 恢复查询', async () => {
+  const root = tmpDir();
+  const first = new SessionManager({ runner: fakeRunner(() => ({})), runsRoot: root });
+  const s = first.create({});
+  await first.addSteps(s.id, [{ id: 'a', action: 'reload' }]);
+  await first.finishSession(s.id);
+  const second = new SessionManager({ runner: fakeRunner(() => ({})), runsRoot: root });
+  const recovered = second.get(s.id);
+  assert.equal(recovered.status, 'finished');
+  assert.equal(recovered.steps.length, 1);
+});
+
+test('资产解析：显式工作区边界不会被浅层用例上溯逃逸', async () => {
+  const { inferLevelDirs } = await import('../src/assets/resolver.mjs');
+  const root = tmpDir();
+  fs.mkdirSync(path.join(root, '测试用例'), { recursive: true });
+  fs.writeFileSync(path.join(root, '测试用例', 'a.md'), '# t\n', 'utf8');
+  const levels = inferLevelDirs(path.join(root, '测试用例', 'a.md'), { boundary: root });
+  assert.equal(levels.length, 1, '工作区根之外的目录不应被当作 public/domain 层级');
+  assert.equal(path.resolve(levels[0].dir), path.resolve(root));
+});

@@ -12,7 +12,7 @@
 | S0-3 业务语义（参数化 + 展开） | ✅ | 单测全绿 |
 | S0-4 通用执行器（75 动作 / 29 断言） | ✅ | `node scripts/generic-regression.mjs` → 50 步全过 |
 | S0-5 交互升级（DOM→鼠标→祖先→键盘） | ✅ | vxe radio 实测 R0 失败、R1 成功 |
-| S0-6 失败取证与错误分类（12 类） | ✅ | 失败步骤自动带 snapshot/元素清单/console/network |
+| S0-6 失败取证与错误分类（14 类） | ✅ | 失败步骤自动带 snapshot/元素清单/console/network |
 | S0-7 优雅降级 | ✅ | 截图不可用 → 快照 + `degraded` 标记 |
 | S0-8 数据驱动 + 套件 + 钩子 + 重试 | ✅ | `node src/cli.mjs suite tests/fixtures/suite.json` → 3 测试 / 5 行 |
 | S0-9 报告（控制台/JSON/HTML） | ✅ | `--html` / `--json` 产出报告 |
@@ -201,7 +201,7 @@ skills/nl-ego-test/
 ├─ SKILL.md                       # 工作流 + 硬边界
 ├─ references/
 │  ├─ step-ir.md                  # 动作/断言/定位（由脚本从契约生成）
-│  ├─ error-categories.md         # 12 类错误与修复
+│  ├─ error-categories.md         # 14 类错误与修复
 │  ├─ ego-pitfalls.md             # 11 个协议坑
 │  ├─ human-handoff.md            # 人机接管规范
 │  └─ evidence.md                 # 证据解读

@@ -2,7 +2,7 @@
 /**
  * S0 冒烟：用 StepIR 驱动 ego 跑一个最小业务流。
  *
- * 前置：本地演示站点 http://127.0.0.1:4181/app.html 已启动。
+ * 前置：本地演示站点 http://127.0.0.1:4183/app.html 已启动。
  * 运行：node scripts/smoke-e2e.mjs
  */
 
@@ -12,28 +12,28 @@ const steps = [
   {
     id: 's1',
     action: 'goto',
-    url: 'http://127.0.0.1:4181/app.html',
+    url: 'http://127.0.0.1:4183/app.html',
     intent: '打开资信开户申请页面',
   },
   {
     id: 's2',
     action: 'fill',
-    target: { by: 'placeholder', text: '请输入客户名称' },
-    value: '示例客户有限公司',
-    intent: '在客户名称字段填入客户',
+    target: { by: 'label', text: '用户名' },
+    value: '示例客户',
+    intent: '在用户名输入示例客户',
   },
   {
     id: 's3',
     action: 'click',
-    target: { by: 'role', role: 'button', name: '查询' },
+    target: { by: 'role', role: 'button', name: '提交' },
     intent: '点击查询按钮',
   },
   {
     id: 's4',
     action: 'assert',
-    target: { by: 'text', text: '查询完成：审批通过' },
-    assert: { kind: 'text', expected: '审批通过' },
-    intent: '断言查询结果显示审批通过',
+    target: { by: 'css', selector: '#status' },
+    assert: { kind: 'text', expected: '已提交' },
+    intent: '断言提交状态',
   },
   {
     id: 's5',

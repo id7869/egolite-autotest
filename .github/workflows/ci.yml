@@ -40,7 +40,5 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Generic ability regression
-        run: node scripts/generic-regression.mjs
-      - name: Advanced suite (iframe + soft + parallel)
-        run: node src/cli.mjs suite tests/fixtures/suite-advanced.json --concurrency 2
+      - name: Gate (unit + generic regression + advanced suite)
+        run: node scripts/ci-check.mjs --with-ego

@@ -8,6 +8,7 @@
  */
 
 import { spawn, spawnSync } from 'node:child_process';
+import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -37,23 +38,30 @@ ok = run('能力矩阵', process.execPath, ['src/cli.mjs', 'capabilities']) && o
 ok = run('skill 自检', process.execPath, ['skills/nl-ego-test/scripts/verify.mjs']) && ok;
 
 if (withEgo) {
-  // 起一次本地夹具站点，供回归与进阶套件共用
-  const site = spawn('python', ['-m', 'http.server', '4183', '--bind', '127.0.0.1'], {
+  // 动态端口：避免与本地/CI 其它任务抢 4183（门禁可重复性）
+  const port = await new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.listen(0, '127.0.0.1', () => { const p = srv.address().port; srv.close(() => resolve(p)); });
+    srv.on('error', reject);
+  });
+  const base = `http://127.0.0.1:${port}`;
+  const site = spawn('python', ['-m', 'http.server', String(port), '--bind', '127.0.0.1'], {
     cwd: path.join(ROOT, 'tests', 'fixtures', 'site'),
     stdio: 'ignore',
     shell: false,
   });
+  const env = { ...process.env, NL_TEST_PORT: String(port), NL_TEST_BASE: base };
   try {
     const deadline = Date.now() + 10000;
     let up = false;
     while (Date.now() < deadline) {
-      try { const res = await fetch('http://127.0.0.1:4183/app.html'); if (res.ok) { up = true; break; } } catch {}
+      try { const res = await fetch(`${base}/app.html`); if (res.ok) { up = true; break; } } catch {}
       await new Promise((r) => setTimeout(r, 200));
     }
     if (!up) { console.log('✖ 本地夹具站点未就绪'); ok = false; }
     else {
-      ok = run('通用能力回归', process.execPath, ['scripts/generic-regression.mjs']) && ok;
-      ok = run('进阶套件', process.execPath, ['src/cli.mjs', 'suite', 'tests/fixtures/suite-advanced.json', '--concurrency', '2']) && ok;
+      ok = run('通用能力回归', process.execPath, ['scripts/generic-regression.mjs'], { env }) && ok;
+      ok = run('进阶套件', process.execPath, ['src/cli.mjs', 'suite', 'tests/fixtures/suite-advanced.json', '--concurrency', '2'], { env }) && ok;
     }
   } finally {
     site.kill();

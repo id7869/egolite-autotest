@@ -2,7 +2,7 @@
 
 > 本文件由 `node scripts/gen-skill-reference.mjs` 从 `src/core/actions.mjs` 与 `src/core/assertions.mjs` 生成，请勿手改。
 
-动作 **77** 个 · 断言 **30** 个。
+动作 **80** 个 · 断言 **30** 个。
 
 ## 动作
 
@@ -98,7 +98,8 @@
 | 动作 | 必填 | 可选 | ego 承载 |
 |---|---|---|---|
 | `mockRoute` | pattern | status, body, headers | `CDP Fetch.enable + fulfillRequest` |
-| `blockURLs` | patterns | — | `CDP Network.setBlockedURLs` |
+| `blockURLs` | patterns | — | `CDP Fetch.failRequest` |
+| `unmockRoute` | — | — | `CDP Fetch.disable` |
 | `recordNetwork` | — | path | `page.events()` |
 
 ### 存储（storage）
@@ -142,8 +143,23 @@
 |---|---|---|---|
 | `waitForHealthy` | — | errorPatterns, consoleErrorPatterns, captureConsole, readyTarget, readyExpression, minRows, rowSelector, timeoutMs | `page.waitForFunction + page.evaluate` |
 | `reloadUntilHealthy` | — | errorPatterns, consoleErrorPatterns, captureConsole, readyTarget, minRows, rowSelector, maxAttempts, timeoutMs | `page.reload + waitForHealthy` |
+| `startScreencast` | dir | maxWidth, maxHeight, quality | `CDP Page.startScreencast` |
+| `stopScreencast` | — | dir | `CDP Page.stopScreencast + 可选 ffmpeg` |
+
+## 步骤级字段与行为
+
+| 字段 | 作用 |
+|---|---|
+| `soft: true` | 软断言：失败不中断后续步骤；默认仍让用例判失败，`strictSoft:false` 可仅记录 |
+| `verify` | 交互效果判定与自动升级 R0→R3；不写时点击类动作使用默认效果探针（DOM/URL/网络/目标状态） |
+| `allowNoEffect: true` | 显式允许点击后无任何可观测效果（默认会判 `ACTION_NO_EFFECT`） |
+| `timeoutMs` / `ms` | 数字且非负；断言默认 5s、导航 20s |
+
+> `waitForResponse` / `waitForRequest` 采用事件缓冲：可先等待后触发；若目标请求已发生，也能从缓冲命中。
+> `waitForPopup` 建议「先 click 再等待」；`paste` 在剪贴板不可用时降级 `insertText` 并标记 degraded；`setPermission` 在 ego 0.6.4.33 不可用，会报 `CAPABILITY_UNAVAILABLE`。
 
 ## 断言
+
 
 统一通过 `{ "action": "assert", "assert": { "kind": ..., "expected": ... } }` 使用。
 
@@ -253,37 +269,3 @@ R3 键盘（focus + Enter）
 { "verify": { "kind": "url", "text": "/home" } }
 { "verify": { "kind": "predicate", "expression": "() => window.ready === true" } }
 ```
-
-## iframe 内定位
-
-ego 的 `loc=css` / `loc=role` 会自动穿透**同源** iframe，多数情况直接用普通定位即可。
-当多个 iframe 有相同元素、需要限定作用域时：
-
-```json
-{ "by": "frame", "index": 0, "then": { "by": "role", "role": "button", "name": "提交" } }
-{ "by": "frame", "selector": "#pay-frame", "then": { "by": "css", "selector": "#confirm" } }
-{ "by": "frame", "name": "report", "then": { "by": "text", "text": "合计" } }
-{ "by": "frame", "url": "/report/", "then": { "by": "css", "selector": "h2" } }
-```
-
-跨域 iframe 无法访问 `contentDocument`，会报 `FRAME_CROSS_ORIGIN`。
-
-## 视觉基线
-
-```json
-{ "id": "v1", "action": "assert", "assert": { "kind": "visual", "name": "home", "update": true } }
-{ "id": "v2", "action": "assert", "assert": { "kind": "visual", "name": "home", "maxDiffRatio": 0.001, "threshold": 0.1 } }
-```
-
-- 基线目录：默认 `<cwd>/.visual-baselines`，可用 `executeSteps(..., {visualBaselineDir})` 指定
-- `update:true` 创建/覆盖基线；未命中基线且未 update → 判失败（不静默通过）
-- 失败时产出 `.diff.png`（差异像素标红）
-- 尺寸不同直接报 `VISUAL_SIZE_MISMATCH`
-
-## 软断言
-
-```json
-{ "id": "s1", "action": "assert", "soft": true, "target": {...}, "assert": {...} }
-```
-
-失败不中断后续步骤，结果标 `soft-failed`；用例整体仍判失败（可在报告中单独统计）。

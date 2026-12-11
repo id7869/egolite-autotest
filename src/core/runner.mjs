@@ -58,7 +58,9 @@ export async function runTest(test, runner, hooks = {}) {
           ...(options.trace ? { trace: true } : {}),
         });
         lastResult = result;
-        passed = !result?.data?.failed;
+        // 软断言失败：默认让用例判失败（strictSoft:false 可放宽为仅记录）
+        const softFailed = Boolean(result?.data?.softFailed);
+        passed = !result?.data?.failed && !(softFailed && options.strictSoft !== false);
         if (hooks.afterEach) await hooks.afterEach({ test, unit, attempt, result });
       } catch (error) {
         lastResult = { error: { message: String(error?.message ?? error), code: error?.code } };
@@ -71,6 +73,7 @@ export async function runTest(test, runner, hooks = {}) {
     }
 
     if (!passed) testFailed = true;
+    const softIds = lastResult?.data?.softFailures ?? [];
     rows.push({
       rowIndex: unit.rowIndex,
       row: unit.row,
@@ -78,7 +81,8 @@ export async function runTest(test, runner, hooks = {}) {
       attempts: attempt,
       flaky: passed && attempt > 1,
       steps: lastResult?.data?.steps ?? [],
-      error: passed ? null : lastResult?.error ?? summarizeFailure(lastResult),
+      ...(softIds.length > 0 ? { softFailures: softIds } : {}),
+      error: passed ? null : lastResult?.error ?? summarizeFailure(lastResult) ?? (softIds.length ? { category: 'SOFT_ASSERTION', message: `软断言失败：${softIds.join(', ')}` } : null),
     });
 
     if (testFailed && options.stopOnFailure === true) break;
@@ -108,6 +112,8 @@ export async function runTest(test, runner, hooks = {}) {
  */
 export async function runSuite(suite, runner, hooks = {}) {
   if (!suite || !Array.isArray(suite.tests)) throw new SuiteError('SUITE_INVALID', '套件必须包含 tests 数组');
+  // 套件文件可声明 hooks（beforeAll/beforeEach/afterEach/afterAll）
+  hooks = { ...(suite.hooks ?? {}), ...hooks };
 
   const startedAt = Date.now();
   if (hooks.beforeAll) await hooks.beforeAll({ suite });

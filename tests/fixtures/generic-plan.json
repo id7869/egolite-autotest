@@ -309,7 +309,7 @@
         "selector": "#file"
       },
       "files": [
-        "C:/Users/chengyx/orca/projects/egolite-autotest/tests/fixtures/site/upload.txt"
+        "$FIXTURES/site/upload.txt"
       ],
       "intent": "直接上传文件"
     },
@@ -575,6 +575,295 @@
         "expected": "已提交"
       },
       "intent": "软断言后继续执行"
+    },
+    {
+      "id": "s56",
+      "action": "assert",
+      "target": {
+        "by": "role",
+        "role": "button",
+        "name": "提交"
+      },
+      "assert": {
+        "kind": "visible",
+        "expected": true
+      },
+      "intent": "role 断言（修复后可用）"
+    },
+    {
+      "id": "s57",
+      "action": "assert",
+      "target": {
+        "by": "xpath",
+        "selector": "//h1"
+      },
+      "assert": {
+        "kind": "text",
+        "expected": "通用能力验证站"
+      },
+      "intent": "xpath 断言（修复后可用）"
+    },
+    {
+      "id": "s58",
+      "action": "assert",
+      "target": {
+        "by": "href",
+        "href": "/child.html"
+      },
+      "assert": {
+        "kind": "visible",
+        "expected": true
+      },
+      "intent": "href 断言（绝对/相对均可）"
+    },
+    {
+      "id": "s59",
+      "action": "evaluate",
+      "expression": "() => { const el=document.getElementById('biz'); el.textContent='仅此处出现的隐藏提示'; el.classList.add('hidden'); return true; }",
+      "intent": "准备隐藏文本"
+    },
+    {
+      "id": "s60",
+      "action": "assert",
+      "target": {
+        "by": "text",
+        "text": "仅此处出现的隐藏提示",
+        "exact": true
+      },
+      "assert": {
+        "kind": "hidden",
+        "expected": true
+      },
+      "intent": "隐藏文本断言（includeHidden）"
+    },
+    {
+      "id": "s61",
+      "action": "check",
+      "target": {
+        "by": "label",
+        "text": "同意协议"
+      },
+      "intent": "勾选（第一次）"
+    },
+    {
+      "id": "s62",
+      "action": "check",
+      "target": {
+        "by": "label",
+        "text": "同意协议"
+      },
+      "intent": "勾选（重复，应 no-op）"
+    },
+    {
+      "id": "s63",
+      "action": "assert",
+      "target": {
+        "by": "css",
+        "selector": "#agree"
+      },
+      "assert": {
+        "kind": "checked",
+        "expected": true
+      },
+      "intent": "勾选状态保持"
+    },
+    {
+      "id": "s64",
+      "action": "uncheck",
+      "target": {
+        "by": "label",
+        "text": "同意协议"
+      },
+      "intent": "取消勾选（第一次）"
+    },
+    {
+      "id": "s65",
+      "action": "uncheck",
+      "target": {
+        "by": "label",
+        "text": "同意协议"
+      },
+      "intent": "取消勾选（重复）"
+    },
+    {
+      "id": "s66",
+      "action": "assert",
+      "target": {
+        "by": "css",
+        "selector": "#agree"
+      },
+      "assert": {
+        "kind": "checked",
+        "expected": false
+      },
+      "intent": "取消勾选状态保持"
+    },
+    {
+      "id": "s67",
+      "action": "waitForURL",
+      "pattern": "app.html",
+      "timeoutMs": 3000,
+      "intent": "waitForURL 子串匹配"
+    },
+    {
+      "id": "s68",
+      "action": "mockRoute",
+      "pattern": "**/mock-api",
+      "status": 200,
+      "body": "{\"m\":1}",
+      "intent": "开启 mock"
+    },
+    {
+      "id": "s69",
+      "action": "evaluate",
+      "expression": "() => { window.__m = null; fetch('/mock-api').then(r=>r.json()).then(x=>{window.__m=x.m}).catch(()=>{window.__m=-1}); return true; }",
+      "intent": "触发被 mock 的请求（不 await，避免 Fetch 与 evaluate 死锁）"
+    },
+    {
+      "id": "s69w",
+      "action": "waitForTimeout",
+      "ms": 600,
+      "intent": "等待 mock 响应"
+    },
+    {
+      "id": "s70",
+      "action": "assert",
+      "assert": {
+        "kind": "predicate",
+        "expression": "() => window.__m === 1",
+        "expected": true
+      },
+      "intent": "mock 生效断言"
+    },
+    {
+      "id": "s71",
+      "action": "blockURLs",
+      "patterns": [
+        "**/blocked.js"
+      ],
+      "intent": "阻断指定请求"
+    },
+    {
+      "id": "s72",
+      "action": "evaluate",
+      "expression": "() => { window.__blocked = null; fetch('/blocked.js').then(()=>{window.__blocked=false}).catch(()=>{window.__blocked=true}); return true; }",
+      "intent": "请求被阻断"
+    },
+    {
+      "id": "s72w",
+      "action": "waitForTimeout",
+      "ms": 600,
+      "intent": "等待阻断结果"
+    },
+    {
+      "id": "s73",
+      "action": "assert",
+      "assert": {
+        "kind": "predicate",
+        "expression": "() => window.__blocked === true",
+        "expected": true
+      },
+      "intent": "阻断生效断言"
+    },
+    {
+      "id": "s74",
+      "action": "unmockRoute",
+      "intent": "关闭拦截"
+    },
+    {
+      "id": "s75",
+      "action": "newPage",
+      "label": "second",
+      "intent": "新开标签页（别名）"
+    },
+    {
+      "id": "s76",
+      "action": "switchPage",
+      "label": "second",
+      "intent": "按别名切换标签页"
+    },
+    {
+      "id": "s77",
+      "action": "goto",
+      "url": "http://127.0.0.1:4183/child.html?nlrun=1",
+      "intent": "在新标签页导航"
+    },
+    {
+      "id": "s78",
+      "action": "assert",
+      "assert": {
+        "kind": "title",
+        "expected": "子页面"
+      },
+      "intent": "新标签页标题"
+    },
+    {
+      "id": "s79",
+      "action": "closePage",
+      "label": "second",
+      "intent": "关闭标签页"
+    },
+    {
+      "id": "s80",
+      "action": "switchPage",
+      "label": "p1",
+      "intent": "切回主标签页"
+    },
+    {
+      "id": "s81",
+      "action": "assert",
+      "target": {
+        "by": "row",
+        "table": "#grid",
+        "keyColumn": "账户类型",
+        "key": "专用账户",
+        "actionBy": "css",
+        "selector": "td:nth-child(2)"
+      },
+      "assert": {
+        "kind": "row",
+        "column": 1,
+        "expected": "8000"
+      },
+      "intent": "keyColumn 按表头文本"
+    },
+    {
+      "id": "s82",
+      "action": "goto",
+      "url": "http://127.0.0.1:4183/app.html",
+      "intent": "回到表单页（业务提示验证）"
+    },
+    {
+      "id": "s83",
+      "action": "click",
+      "target": {
+        "by": "role",
+        "role": "button",
+        "name": "提交"
+      },
+      "intent": "空用户名提交，触发业务提示"
+    },
+    {
+      "id": "s84",
+      "action": "assert",
+      "assert": {
+        "kind": "businessMessage",
+        "expected": "校验失败"
+      },
+      "intent": "businessMessage 断言（修复布尔比较）"
+    },
+    {
+      "id": "s85",
+      "action": "assert",
+      "target": {
+        "by": "css",
+        "selector": "#status"
+      },
+      "assert": {
+        "kind": "text",
+        "expected": "请填写用户名"
+      },
+      "intent": "状态文案"
     }
   ]
 }

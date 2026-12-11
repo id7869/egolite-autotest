@@ -15,8 +15,43 @@ import { buildEntryScript, makeRunDir, runEgoScript, EgoSessionError } from './s
 import { evaluateVisual, readBaseline, writeBaseline } from '../core/visual.mjs';
 import { resolveAttachments } from '../core/dataset.mjs';
 
+const FIXTURES_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'tests', 'fixtures');
+const SITE_BASE = process.env.NL_TEST_BASE ?? `http://127.0.0.1:${process.env.NL_TEST_PORT ?? 4183}`;
+
+/** 把 $FIXTURES / $SITE_BASE 占位符替换为实际值（他人 clone / CI 动态端口可直接跑） */
+function resolveFixtureTokens(steps) {
+  const visit = (node) => {
+    if (typeof node === 'string') {
+      return node.split('$FIXTURES').join(FIXTURES_ROOT).split('$SITE_BASE').join(SITE_BASE);
+    }
+    if (Array.isArray(node)) return node.map(visit);
+    if (node && typeof node === 'object') {
+      return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, visit(v)]));
+    }
+    return node;
+  };
+  return visit(steps);
+}
+
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const EXECUTOR_PATH = path.join(HERE, 'runtime', 'executor.mjs');
+
+/** 数据集变量必须全部替换；残留 {{...}} 说明列缺失，不能带进浏览器静默执行 */
+function assertNoUnresolvedVariables(steps) {
+  const found = new Set();
+  const visit = (node) => {
+    if (typeof node === 'string') {
+      for (const m of node.matchAll(/\{\{\s*([^{}]+?)\s*\}\}/g)) found.add(m[1]);
+    } else if (Array.isArray(node)) node.forEach(visit);
+    else if (node && typeof node === 'object') Object.values(node).forEach(visit);
+  };
+  visit(steps);
+  if (found.size > 0) {
+    const err = new Error(`存在未解析的变量：${[...found].join(', ')}（检查数据集列是否缺失）`);
+    err.code = 'UNRESOLVED_VARIABLE';
+    throw err;
+  }
+}
 
 /**
  * 处理视觉断言的收尾：运行时只截图 + 写文件，像素比对在 Node 侧完成。
@@ -28,9 +63,25 @@ function finalizeVisualAssertions(steps, runSteps) {
     if (step.action !== 'assert' || step.assert?.kind !== 'visual') continue;
     const record = byId.get(step.id);
     const assertion = record?.assertion;
-    if (!assertion || assertion.status !== 'compare') continue;
+    if (!assertion) continue;
     try {
       const actual = fs.readFileSync(assertion.actualFile);
+      // 运行时报告「基线不存在」：未 update 必须判失败（不能静默通过）
+      if (assertion.status === 'missing') {
+        if (step.assert.update === true) {
+          writeBaseline(assertion.baselineFile, actual);
+          record.assertion = { ...assertion, status: 'created', message: '基线已创建' };
+        } else {
+          record.status = 'failed';
+          record.error = {
+            name: 'AssertionError', code: 'ASSERTION_MISMATCH', category: 'ASSERTION_MISMATCH',
+            message: '视觉基线不存在（可用 update:true 创建）',
+          };
+          record.evidence = { ...(record.evidence ?? {}), screenshot: { path: assertion.actualFile } };
+        }
+        continue;
+      }
+      if (assertion.status !== 'compare') continue;
       const baseline = readBaseline(assertion.baselineFile);
       const result = evaluateVisual({
         actual,
@@ -40,7 +91,7 @@ function finalizeVisualAssertions(steps, runSteps) {
         threshold: assertion.threshold ?? 0.1,
       });
       record.assertion = { ...assertion, ...result };
-      if (result.status === 'created') {
+      if (result.status === 'created' || result.status === 'updated') {
         writeBaseline(assertion.baselineFile, actual);
       }
       if (result.diffImage) {
@@ -48,7 +99,7 @@ function finalizeVisualAssertions(steps, runSteps) {
         fs.writeFileSync(diffPath, result.diffImage);
         record.assertion.diffFile = diffPath;
       }
-      if (result.status === 'failed' || result.status === 'missing') {
+      if (result.status === 'failed') {
         record.status = 'failed';
         record.error = { name: 'AssertionError', code: 'ASSERTION_MISMATCH', category: 'ASSERTION_MISMATCH', message: result.message };
         // 视觉失败也要有证据（截图 = 本次实际图；差异图用于报告）
@@ -71,59 +122,67 @@ function finalizeVisualAssertions(steps, runSteps) {
  *   visualBaselineDir?:string, evidenceDir?:string, trace?:boolean, stepRetries?:number,
  *   filesDir?:string, signal?:AbortSignal}} [options]
  */
-export async function executeSteps(inputSteps, options = {}) {
-  // 附件数据集：把 {{附件:名}} 解析为绝对路径（缺文件直接报错）
-  const steps = options.filesDir ? resolveAttachments(inputSteps, options.filesDir) : inputSteps;
-  const runDir = makeRunDir();
-  const inputPath = path.join(runDir, 'input.json');
-  const outputPath = path.join(runDir, 'result.json');
+/**
+ * 构造执行器输入（纯函数，便于单测校验字段是否透传）。
+ */
+export function buildExecutorInput(inputSteps, options = {}) {
+  const withFixtures = resolveFixtureTokens(inputSteps);
+  const steps = options.filesDir ? resolveAttachments(withFixtures, options.filesDir) : withFixtures;
+  assertNoUnresolvedVariables(steps);
   const evidenceDir = options.evidenceDir ? path.resolve(options.evidenceDir) : null;
-  if (evidenceDir) fs.mkdirSync(evidenceDir, { recursive: true });
-  const input = {
+  return {
     spaceName: options.spaceName ?? `nl-ego-${Date.now()}`,
     steps,
     finish: options.finish !== false,
+    // 失败即停 / 失败继续：必须透传，否则执行器恒按 true 处理
+    stopOnFailure: options.stopOnFailure !== false,
     options: {
       visualBaselineDir: path.resolve(options.visualBaselineDir ?? path.join(process.cwd(), '.visual-baselines')),
       ...(evidenceDir ? { evidenceDir } : {}),
       ...(options.trace ? { trace: true } : {}),
       ...(options.stepRetries !== undefined ? { stepRetries: options.stepRetries } : {}),
+      ...(options.strictSoft === false ? { strictSoft: false } : {}),
     },
   };
-  fs.writeFileSync(inputPath, JSON.stringify(input, null, 2), 'utf8');
+}
 
-  const script = buildEntryScript({ modulePath: EXECUTOR_PATH, inputPath, outputPath });
-  let run;
+export async function executeSteps(inputSteps, options = {}) {
+  const input = buildExecutorInput(inputSteps, options);
+  const steps = input.steps;
+  const evidenceDir = input.options.evidenceDir ?? null;
+  const runDir = makeRunDir();
+  const inputPath = path.join(runDir, 'input.json');
+  const outputPath = path.join(runDir, 'result.json');
   try {
-    run = await runEgoScript(script, { exe: options.exe, timeoutMs: options.timeoutMs, signal: options.signal });
+    if (evidenceDir) fs.mkdirSync(evidenceDir, { recursive: true });
+    fs.writeFileSync(inputPath, JSON.stringify(input, null, 2), 'utf8');
+
+    const script = buildEntryScript({ modulePath: EXECUTOR_PATH, inputPath, outputPath });
+    const run = await runEgoScript(script, { exe: options.exe, timeoutMs: options.timeoutMs, signal: options.signal });
+
+    let result = null;
+    try {
+      result = JSON.parse(fs.readFileSync(outputPath, 'utf8'));
+    } catch {
+      result = null;
+    }
+
+    if (!result) {
+      throw new EgoSessionError(
+        `ego 执行未产出结果文件（exit=${run.exitCode}）`,
+        { exitCode: run.exitCode, stderr: run.stderr.slice(-4000) },
+      );
+    }
+
+    // 视觉断言：Node 侧比对
+    finalizeVisualAssertions(steps, result.data?.steps);
+    if (result.data) {
+      result.data.failed = (result.data.steps ?? []).some((s) => s.status === 'failed');
+    }
+
+    return { ...result, exitCode: run.exitCode, stderr: run.stderr, runDir: options.keepRunDir ? runDir : null };
   } finally {
-    // runDir 在 finally 之后按需清理
+    // 超时/取消/异常也必须清理临时目录（P2-1）
+    if (!options.keepRunDir) fs.rmSync(runDir, { recursive: true, force: true });
   }
-
-  let result = null;
-  try {
-    result = JSON.parse(fs.readFileSync(outputPath, 'utf8'));
-  } catch {
-    result = null;
-  }
-
-  if (!options.keepRunDir) {
-    // 保留结果到返回值后再清理
-    fs.rmSync(runDir, { recursive: true, force: true });
-  }
-
-  if (!result) {
-    throw new EgoSessionError(
-      `ego 执行未产出结果文件（exit=${run.exitCode}）`,
-      { exitCode: run.exitCode, stderr: run.stderr.slice(-4000) },
-    );
-  }
-
-  // 视觉断言：Node 侧比对
-  finalizeVisualAssertions(steps, result.data?.steps);
-  if (result.data) {
-    result.data.failed = (result.data.steps ?? []).some((s) => s.status === 'failed');
-  }
-
-  return { ...result, exitCode: run.exitCode, stderr: run.stderr, runDir: options.keepRunDir ? runDir : null };
 }

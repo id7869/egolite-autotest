@@ -39,7 +39,11 @@ check('核心契约存在', () => {
 
 check('ego-browser 可执行文件', () => {
   const exe = resolveEgoBrowser();
-  if (!exe) throw new Error('未找到 ego-browser（可用 EGO_BROWSER_EXE 指定）');
+  if (!exe) {
+    // CI（Ubuntu runner）没有 ego lite：该项降级为提示，不阻断非 ego 门禁
+    if (process.env.CI) return 'CI 环境跳过（无 ego lite）';
+    throw new Error('未找到 ego-browser（可用 EGO_BROWSER_EXE 指定）');
+  }
   return exe;
 });
 

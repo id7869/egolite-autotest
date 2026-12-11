@@ -119,7 +119,24 @@ export function createFrameworkServer(options = {}) {
   const server = http.createServer(async (req, res) => {
     const startedAt = Date.now();
     try {
-      const url = new URL(req.url ?? '/', `http://${req.headers.host ?? host}`);
+      // 仅本机服务：校验 Host（防 DNS rebinding）与 Origin（防本机 CSRF）
+      const hostName = String(req.headers.host ?? '').split(':')[0].replace(/^\[|\]$/g, '').toLowerCase();
+      if (hostName && !['127.0.0.1', 'localhost', '::1'].includes(hostName)) {
+        throw Object.assign(new Error(`不接受的 Host：${req.headers.host}`), { code: 'HOST_FORBIDDEN', httpStatus: 403 });
+      }
+      const origin = req.headers.origin;
+      if (origin && !/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i.test(origin)) {
+        throw Object.assign(new Error(`不接受的 Origin：${origin}`), { code: 'ORIGIN_FORBIDDEN', httpStatus: 403 });
+      }
+      if (['POST', 'PUT', 'PATCH'].includes(req.method ?? '')) {
+        const ct = String(req.headers['content-type'] ?? '');
+        const hasBody = Number(req.headers['content-length'] ?? 0) > 0;
+        // 只有带 body 的写请求才强制 JSON（finish/cancel 等空 body 端点无需 Content-Type）
+        if (hasBody && !ct.toLowerCase().includes('application/json')) {
+          throw Object.assign(new Error('写操作必须使用 application/json'), { code: 'UNSUPPORTED_MEDIA_TYPE', httpStatus: 415 });
+        }
+      }
+      const url = new URL(req.url ?? '/', `http://${host}`);
       const route = matchRoute(req.method ?? 'GET', url.pathname);
       if (!route) return sendJson(res, 404, { error: { code: 'NOT_FOUND', message: `未知端点：${req.method} ${url.pathname}` } });
 
@@ -144,7 +161,9 @@ export function createFrameworkServer(options = {}) {
       }
     } catch (error) {
       const status = error?.httpStatus ?? (error instanceof SessionError ? statusOf(error.code) : 500);
-      sendJson(res, status, { error: { code: error?.code ?? 'INTERNAL', message: String(error?.message ?? error) } });
+      sendJson(res, status, { error: { code: error?.code ?? 'INTERNAL', message: String(error?.message ?? error) } }, () => {
+        if (error?.destroyRequest) req.destroy();
+      });
     } finally {
       void startedAt;
     }
@@ -258,10 +277,10 @@ async function listCases({ rescan }) {
   return { body: { cases: fresh.list(), root: fresh.root } };
 }
 
-async function getCase({ registry, params, query }) {
+async function getCase({ registry, params, query, workspaceRoot }) {
   const entry = registry.get(params[0]);
   if (!entry) throw new SessionError('CASE_NOT_FOUND', `用例不存在：${params[0]}`);
-  const plan = buildPlan(entry.absPath);
+  const plan = buildPlan(entry.absPath, undefined, { workspaceRoot });
   if (query.get('plan') === '0') {
     return { body: { id: entry.id, relPath: entry.relPath, case: plan.case, expectations: plan.expectations } };
   }
@@ -393,13 +412,13 @@ async function sessionArtifacts({ sessions, params }) {
 
 /* ------------------------------- 工具 ------------------------------- */
 
-function sendJson(res, status, body) {
+function sendJson(res, status, body, onDone) {
   const text = JSON.stringify(body, null, 2);
   res.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
     'cache-control': 'no-store',
   });
-  res.end(text);
+  res.end(text, onDone);
 }
 
 function readJsonBody(req) {
@@ -409,8 +428,8 @@ function readJsonBody(req) {
     req.on('data', (chunk) => {
       size += chunk.length;
       if (size > BODY_LIMIT) {
-        reject(Object.assign(new Error('请求体超过 1 MiB'), { code: 'BODY_TOO_LARGE' }));
-        req.destroy();
+        // 先回 413 JSON，再断开连接（不能直接 destroy 让客户端只看到 ECONNRESET）
+        reject(Object.assign(new Error('请求体超过 1 MiB'), { code: 'BODY_TOO_LARGE', httpStatus: 413, destroyRequest: true }));
         return;
       }
       chunks.push(chunk);
@@ -421,7 +440,7 @@ function readJsonBody(req) {
       try {
         resolve(JSON.parse(text));
       } catch (error) {
-        reject(Object.assign(new Error(`JSON 解析失败：${error.message}`), { code: 'INVALID_JSON' }));
+        reject(Object.assign(new Error(`JSON 解析失败：${error.message}`), { code: 'INVALID_JSON', httpStatus: 400 }));
       }
     });
     req.on('error', reject);

@@ -129,17 +129,3 @@ function escapeRegExp(text) {
 }
 
 /** 列出工作区所有资产（语义/数据集）及其所属层级 */
-export function listWorkspaceAssets(root) {
-  const absRoot = path.resolve(root);
-  const result = { semantics: [], datasets: [] };
-  for (const file of walkFiles(absRoot)) {
-    const base = path.basename(file);
-    const dir = path.basename(path.dirname(file));
-    if (base.endsWith('.semantic.md')) {
-      result.semantics.push({ name: base.replace(/\.semantic\.md$/i, ''), file: rel(absRoot, file), dir });
-    } else if (ASSET_DIRS.datasets.includes(dir)) {
-      result.datasets.push({ name: base, file: rel(absRoot, file), dir });
-    }
-  }
-  return result;
-}
