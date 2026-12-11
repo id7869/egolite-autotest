@@ -1,0 +1,28 @@
+{
+  "name": "进阶能力套件",
+  "defaults": { "retries": 0, "tags": ["advanced"] },
+  "tests": [
+    {
+      "name": "iframe 内定位与交互",
+      "options": { "tags": ["advanced", "frame"] },
+      "steps": [
+        { "id": "f1", "action": "goto", "url": "http://127.0.0.1:4183/frame.html" },
+        { "id": "f2", "action": "assert", "target": { "by": "frame", "index": 0, "then": { "by": "text", "text": "Inner Title" } }, "assert": { "kind": "text", "expected": "Inner Title" } },
+        { "id": "f3", "action": "click", "target": { "by": "frame", "index": 0, "then": { "by": "role", "role": "button", "name": "Inner Button" } } },
+        { "id": "f4", "action": "assert", "target": { "by": "frame", "index": 0, "then": { "by": "css", "selector": "#innerTitle" } }, "assert": { "kind": "text", "expected": "Clicked" } },
+        { "id": "f5", "action": "assert", "target": { "by": "frame", "selector": "#inner", "then": { "by": "css", "selector": "#innerBtn" } }, "assert": { "kind": "visible", "expected": true } }
+      ]
+    },
+    {
+      "name": "软断言不中断",
+      "options": { "tags": ["advanced", "soft"] },
+      "steps": [
+        { "id": "s1", "action": "goto", "url": "http://127.0.0.1:4183/app.html" },
+        { "id": "s2", "action": "assert", "soft": true, "target": { "by": "css", "selector": "#status" }, "assert": { "kind": "text", "expected": "不可能出现的文案" }, "timeoutMs": 600 },
+        { "id": "s3", "action": "fill", "target": { "by": "label", "text": "用户名" }, "value": "软断言后" },
+        { "id": "s4", "action": "click", "target": { "by": "role", "role": "button", "name": "提交" } },
+        { "id": "s5", "action": "assert", "target": { "by": "css", "selector": "#status" }, "assert": { "kind": "text", "expected": "已提交" } }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,46 @@
+name: ci
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  unit:
+    name: unit (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Unit tests
+        run: node --test "tests/*.test.mjs"
+      - name: Plan / validate fixtures
+        shell: bash
+        run: |
+          node src/cli.mjs plan "tests/fixtures/suite/业务中台/资信中心/资信开户/测试用例/demo.md" --json > plan.json
+          node src/cli.mjs validate tests/fixtures/generic-plan.json
+          node src/cli.mjs capabilities > caps.json
+      - name: Skill self-check
+        run: node skills/nl-ego-test/scripts/verify.mjs
+
+  ego:
+    name: ego regression (self-hosted, optional)
+    # ego lite 只支持 Windows/macOS 桌面环境，标准 GitHub runner 无法运行真实浏览器。
+    # 需要在带 ego lite 的自托管 runner 上运行；未配置时该 job 不执行。
+    if: ${{ vars.EGO_SELF_HOSTED == 'true' }}
+    runs-on: [self-hosted, windows]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Generic ability regression
+        run: node scripts/generic-regression.mjs
+      - name: Advanced suite (iframe + soft + parallel)
+        run: node src/cli.mjs suite tests/fixtures/suite-advanced.json --concurrency 2

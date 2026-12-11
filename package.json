@@ -1,0 +1,16 @@
+{
+  "name": "nl-ego-test",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "以 ego lite 为底座的首次 Web 自动化测试框架：NL 用例 + 业务语义 + 数据集，官方原生能力，不魔改",
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "scripts": {
+    "parse": "node src/cli.mjs parse",
+    "assets": "node src/cli.mjs assets",
+    "plan": "node src/cli.mjs plan",
+    "test:unit": "node --test tests/"
+  }
+}

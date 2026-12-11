@@ -1,0 +1,580 @@
+{
+  "spaceName": "generic-capability-check",
+  "steps": [
+    {
+      "id": "s01",
+      "action": "goto",
+      "url": "http://127.0.0.1:4183/app.html?nlrun=1",
+      "intent": "打开验证站"
+    },
+    {
+      "id": "s02",
+      "action": "assert",
+      "assert": {
+        "kind": "title",
+        "expected": "通用能力验证站"
+      },
+      "intent": "标题断言"
+    },
+    {
+      "id": "s03",
+      "action": "assert",
+      "assert": {
+        "kind": "url",
+        "expected": "/app.html"
+      },
+      "intent": "URL 断言"
+    },
+    {
+      "id": "s04",
+      "action": "fill",
+      "target": {
+        "by": "label",
+        "text": "用户名"
+      },
+      "value": "测试用户",
+      "intent": "按 label 填充"
+    },
+    {
+      "id": "s05",
+      "action": "assert",
+      "target": {
+        "by": "css",
+        "selector": "#username"
+      },
+      "assert": {
+        "kind": "value",
+        "expected": "测试用户"
+      },
+      "intent": "值断言"
+    },
+    {
+      "id": "s06",
+      "action": "fill",
+      "target": {
+        "by": "placeholder",
+        "text": "请输入密码"
+      },
+      "value": "p@ss",
+      "intent": "按 placeholder 填充"
+    },
+    {
+      "id": "s07",
+      "action": "select",
+      "target": {
+        "by": "label",
+        "text": "城市"
+      },
+      "value": "cq",
+      "intent": "下拉选择"
+    },
+    {
+      "id": "s08",
+      "action": "assert",
+      "target": {
+        "by": "css",
+        "selector": "#city"
+      },
+      "assert": {
+        "kind": "value",
+        "expected": "cq"
+      },
+      "intent": "下拉值断言"
+    },
+    {
+      "id": "s09",
+      "action": "check",
+      "target": {
+        "by": "label",
+        "text": "同意协议"
+      },
+      "intent": "勾选协议"
+    },
+    {
+      "id": "s10",
+      "action": "assert",
+      "target": {
+        "by": "css",
+        "selector": "#agree"
+      },
+      "assert": {
+        "kind": "checked",
+        "expected": true
+      },
+      "intent": "勾选断言"
+    },
+    {
+      "id": "s11",
+      "action": "click",
+      "target": {
+        "by": "role",
+        "role": "button",
+        "name": "提交"
+      },
+      "intent": "点击提交"
+    },
+    {
+      "id": "s12",
+      "action": "assert",
+      "target": {
+        "by": "css",
+        "selector": "#status"
+      },
+      "assert": {
+        "kind": "text",
+        "expected": "已提交"
+      },
+      "intent": "状态文本断言"
+    },
+    {
+      "id": "s13",
+      "action": "assert",
+      "target": {
+        "by": "css",
+        "selector": "#counter"
+      },
+      "assert": {
+        "kind": "text",
+        "expected": "1"
+      },
+      "intent": "计数器断言"
+    },
+    {
+      "id": "s14",
+      "action": "assert",
+      "assert": {
+        "kind": "noBusinessError",
+        "expected": true
+      },
+      "intent": "无业务错误"
+    },
+    {
+      "id": "s15",
+      "action": "assert",
+      "target": {
+        "by": "css",
+        "selector": "#disabledBtn"
+      },
+      "assert": {
+        "kind": "disabled",
+        "expected": true
+      },
+      "intent": "禁用断言"
+    },
+    {
+      "id": "s16",
+      "action": "assert",
+      "target": {
+        "by": "css",
+        "selector": "#submit"
+      },
+      "assert": {
+        "kind": "enabled",
+        "expected": true
+      },
+      "intent": "可用断言"
+    },
+    {
+      "id": "s17",
+      "action": "assert",
+      "target": {
+        "by": "css",
+        "selector": "#biz"
+      },
+      "assert": {
+        "kind": "hidden",
+        "expected": true
+      },
+      "intent": "隐藏断言"
+    },
+    {
+      "id": "s18",
+      "action": "assert",
+      "target": {
+        "by": "css",
+        "selector": "#agree"
+      },
+      "assert": {
+        "kind": "attribute",
+        "name": "type",
+        "expected": "checkbox"
+      },
+      "intent": "属性断言"
+    },
+    {
+      "id": "s19",
+      "action": "assert",
+      "target": {
+        "by": "css",
+        "selector": "table#grid tbody tr"
+      },
+      "assert": {
+        "kind": "count",
+        "expected": 3
+      },
+      "intent": "行数断言"
+    },
+    {
+      "id": "s20",
+      "action": "assert",
+      "target": {
+        "by": "row",
+        "table": "#grid",
+        "keyColumn": 0,
+        "key": "缺省账户",
+        "actionBy": "css",
+        "selector": "td:nth-child(2)"
+      },
+      "assert": {
+        "kind": "row",
+        "column": 1,
+        "expected": "20000"
+      },
+      "intent": "表格行断言"
+    },
+    {
+      "id": "s21",
+      "action": "hover",
+      "target": {
+        "by": "role",
+        "role": "button",
+        "name": "悬停我"
+      },
+      "intent": "悬停"
+    },
+    {
+      "id": "s22",
+      "action": "assert",
+      "target": {
+        "by": "css",
+        "selector": "#hoverState"
+      },
+      "assert": {
+        "kind": "text",
+        "expected": "已悬停"
+      },
+      "intent": "悬停效果断言"
+    },
+    {
+      "id": "s23",
+      "action": "dblclick",
+      "target": {
+        "by": "role",
+        "role": "button",
+        "name": "双击我"
+      },
+      "intent": "双击"
+    },
+    {
+      "id": "s24",
+      "action": "assert",
+      "target": {
+        "by": "css",
+        "selector": "#dblState"
+      },
+      "assert": {
+        "kind": "text",
+        "expected": "已双击"
+      },
+      "intent": "双击效果断言"
+    },
+    {
+      "id": "s25",
+      "action": "rightclick",
+      "target": {
+        "by": "role",
+        "role": "button",
+        "name": "右击我"
+      },
+      "intent": "右击"
+    },
+    {
+      "id": "s26",
+      "action": "assert",
+      "target": {
+        "by": "css",
+        "selector": "#rightState"
+      },
+      "assert": {
+        "kind": "text",
+        "expected": "已右击"
+      },
+      "intent": "右击效果断言"
+    },
+    {
+      "id": "s27",
+      "action": "setInputFiles",
+      "target": {
+        "by": "css",
+        "selector": "#file"
+      },
+      "files": [
+        "C:/Users/chengyx/orca/projects/egolite-autotest/tests/fixtures/site/upload.txt"
+      ],
+      "intent": "直接上传文件"
+    },
+    {
+      "id": "s28",
+      "action": "assert",
+      "target": {
+        "by": "css",
+        "selector": "#uploadState"
+      },
+      "assert": {
+        "kind": "text",
+        "expected": "upload.txt"
+      },
+      "intent": "上传断言"
+    },
+    {
+      "id": "s29",
+      "action": "click",
+      "target": {
+        "by": "role",
+        "role": "button",
+        "name": "弹窗"
+      },
+      "intent": "触发确认框"
+    },
+    {
+      "id": "s30",
+      "action": "acceptDialog",
+      "intent": "接受对话框"
+    },
+    {
+      "id": "s31",
+      "action": "assert",
+      "target": {
+        "by": "css",
+        "selector": "#dialogState"
+      },
+      "assert": {
+        "kind": "text",
+        "expected": "已确认"
+      },
+      "intent": "对话框结果断言"
+    },
+    {
+      "id": "s32",
+      "action": "setViewport",
+      "width": 390,
+      "height": 844,
+      "deviceScaleFactor": 2,
+      "mobile": false,
+      "intent": "移动尺寸视口"
+    },
+    {
+      "id": "s33",
+      "action": "assert",
+      "assert": {
+        "kind": "predicate",
+        "expression": "() => innerWidth === 390 && innerHeight === 844",
+        "expected": true
+      },
+      "intent": "视口断言"
+    },
+    {
+      "id": "s34",
+      "action": "setTimezone",
+      "timezoneId": "Asia/Shanghai",
+      "intent": "设置时区"
+    },
+    {
+      "id": "s35",
+      "action": "setLocale",
+      "locale": "zh-CN",
+      "intent": "设置语言"
+    },
+    {
+      "id": "s36",
+      "action": "setCookie",
+      "name": "probe",
+      "value": "1",
+      "domain": "127.0.0.1",
+      "path": "/",
+      "intent": "写入 cookie"
+    },
+    {
+      "id": "s37",
+      "action": "getCookie",
+      "intent": "读取 cookie"
+    },
+    {
+      "id": "s38",
+      "action": "setLocalStorage",
+      "key": "k1",
+      "value": "v1",
+      "origin": "http://127.0.0.1:4183",
+      "intent": "写入 localStorage"
+    },
+    {
+      "id": "s39",
+      "action": "getLocalStorage",
+      "key": "k1",
+      "origin": "http://127.0.0.1:4183",
+      "intent": "读取 localStorage"
+    },
+    {
+      "id": "s40",
+      "action": "assert",
+      "assert": {
+        "kind": "predicate",
+        "expression": "() => localStorage.getItem('k1') === 'v1'",
+        "expected": true
+      },
+      "intent": "localStorage 断言"
+    },
+    {
+      "id": "s41",
+      "action": "waitForSelector",
+      "target": {
+        "by": "css",
+        "selector": "#status"
+      },
+      "state": "visible",
+      "intent": "等待可见"
+    },
+    {
+      "id": "s42",
+      "action": "waitForFunction",
+      "expression": "() => document.readyState === 'complete'",
+      "intent": "等待函数"
+    },
+    {
+      "id": "s43",
+      "action": "waitForTimeout",
+      "ms": 100,
+      "intent": "固定等待"
+    },
+    {
+      "id": "s44",
+      "action": "evaluate",
+      "expression": "() => ({ rows: document.querySelectorAll('#grid tbody tr').length })",
+      "intent": "页面取值"
+    },
+    {
+      "id": "s45",
+      "action": "assert",
+      "assert": {
+        "kind": "predicate",
+        "expression": "() => window.__appState.submitted >= 1",
+        "expected": true
+      },
+      "intent": "应用状态断言"
+    },
+    {
+      "id": "s46",
+      "action": "screenshot",
+      "intent": "截图取证"
+    },
+    {
+      "id": "s47",
+      "action": "snapshot",
+      "intent": "结构快照取证"
+    },
+    {
+      "id": "s48",
+      "action": "assert",
+      "target": {
+        "by": "css",
+        "selector": "#status"
+      },
+      "assert": {
+        "kind": "class",
+        "expected": ""
+      },
+      "intent": "class 断言"
+    },
+    {
+      "id": "s49",
+      "action": "assert",
+      "target": {
+        "by": "css",
+        "selector": "#status"
+      },
+      "assert": {
+        "kind": "css",
+        "property": "display",
+        "expected": "block"
+      },
+      "intent": "样式断言"
+    },
+    {
+      "id": "s50",
+      "action": "assert",
+      "target": {
+        "by": "css",
+        "selector": "#username"
+      },
+      "assert": {
+        "kind": "editable",
+        "expected": true
+      },
+      "intent": "可编辑断言"
+    },
+    {
+      "id": "s51",
+      "action": "waitForHealthy",
+      "readyTarget": {
+        "by": "css",
+        "selector": "#delayed[data-ready=\"true\"]"
+      },
+      "errorPatterns": [
+        "加载失败",
+        "渲染错误"
+      ],
+      "intent": "等待延迟内容就绪"
+    },
+    {
+      "id": "s52",
+      "action": "assert",
+      "target": {
+        "by": "css",
+        "selector": "#delayed"
+      },
+      "assert": {
+        "kind": "text",
+        "expected": "内容已就绪"
+      },
+      "intent": "断言延迟内容"
+    },
+    {
+      "id": "s53",
+      "action": "reloadUntilHealthy",
+      "readyTarget": {
+        "by": "css",
+        "selector": "#delayed[data-ready=\"true\"]"
+      },
+      "maxAttempts": 3,
+      "intent": "重载至就绪"
+    },
+    {
+      "id": "s54",
+      "action": "assert",
+      "soft": true,
+      "target": {
+        "by": "css",
+        "selector": "#status"
+      },
+      "assert": {
+        "kind": "text",
+        "expected": "不存在的文案"
+      },
+      "timeoutMs": 600,
+      "intent": "软断言（失败但不中断）"
+    },
+    {
+      "id": "s55",
+      "action": "assert",
+      "target": {
+        "by": "css",
+        "selector": "#status"
+      },
+      "assert": {
+        "kind": "text",
+        "expected": "已提交"
+      },
+      "intent": "软断言后继续执行"
+    }
+  ]
+}

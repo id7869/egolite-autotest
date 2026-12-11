@@ -1,0 +1,98 @@
+#!/usr/bin/env node
+/**
+ * 生成 skill 的 StepIR 参考文档（从框架契约自动派生，避免文档漂移）。
+ *
+ * 用法：node scripts/gen-skill-reference.mjs
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { ACTIONS, ACTION_GROUPS } from '../src/core/actions.mjs';
+import { ASSERTIONS, ASSERTION_GROUPS } from '../src/core/assertions.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const OUT = path.resolve(HERE, '..', 'skills', 'nl-ego-test', 'references', 'step-ir.md');
+
+const lines = [];
+lines.push('# StepIR 参考');
+lines.push('');
+lines.push('> 本文件由 `node scripts/gen-skill-reference.mjs` 从 `src/core/actions.mjs` 与 `src/core/assertions.mjs` 生成，请勿手改。');
+lines.push('');
+lines.push(`动作 **${Object.keys(ACTIONS).length}** 个 · 断言 **${Object.keys(ASSERTIONS).length}** 个。`);
+lines.push('');
+
+lines.push('## 动作');
+lines.push('');
+const byGroup = {};
+for (const [name, meta] of Object.entries(ACTIONS)) (byGroup[meta.group] ??= []).push({ name, ...meta });
+for (const [group, items] of Object.entries(byGroup)) {
+  lines.push(`### ${ACTION_GROUPS[group] ?? group}（${group}）`);
+  lines.push('');
+  lines.push('| 动作 | 必填 | 可选 | ego 承载 |');
+  lines.push('|---|---|---|---|');
+  for (const item of items) {
+    lines.push(`| \`${item.name}\` | ${item.requires.join(', ') || '—'} | ${item.optional?.join(', ') || '—'} | \`${item.ego}\` |`);
+  }
+  lines.push('');
+}
+
+lines.push('## 断言');
+lines.push('');
+lines.push('统一通过 `{ "action": "assert", "assert": { "kind": ..., "expected": ... } }` 使用。');
+lines.push('');
+const aByGroup = {};
+for (const [name, meta] of Object.entries(ASSERTIONS)) (aByGroup[meta.group] ??= []).push({ name, ...meta });
+for (const [group, items] of Object.entries(aByGroup)) {
+  lines.push(`### ${ASSERTION_GROUPS[group] ?? group}（${group}）`);
+  lines.push('');
+  lines.push('| 断言 | 需要 target | expected 类型 | 额外字段 |');
+  lines.push('|---|---|---|---|');
+  for (const item of items) {
+    lines.push(`| \`${item.name}\` | ${item.target ? '是' : '否'} | ${item.expected} | ${item.optional?.join(', ') || '—'} |`);
+  }
+  lines.push('');
+}
+
+lines.push('## 定位族');
+lines.push('');
+lines.push('| by | 说明 | 示例 |');
+lines.push('|---|---|---|');
+lines.push('| `role` | 无障碍角色 + 名称 | `{ "by": "role", "role": "button", "name": "登录" }` |');
+lines.push('| `testid` | data-testid | `{ "by": "testid", "testId": "submit" }` |');
+lines.push('| `label` | 表单标签 / aria-label | `{ "by": "label", "text": "用户名" }` |');
+lines.push('| `placeholder` | 占位符 | `{ "by": "placeholder", "text": "请输入密码" }` |');
+lines.push('| `text` | 可见文本 | `{ "by": "text", "text": "提交", "exact": true }` |');
+lines.push('| `alt` / `title` | 属性 | `{ "by": "alt", "text": "logo" }` |');
+lines.push('| `css` | CSS 选择器 | `{ "by": "css", "selector": "#submit" }` |');
+lines.push('| `xpath` | XPath | `{ "by": "xpath", "selector": "//button" }` |');
+lines.push('| `href` | 链接地址 | `{ "by": "href", "href": "/docs" }` |');
+lines.push('| `row` | 表格行内 | `{ "by": "row", "table": "#grid", "keyColumn": 0, "key": "缺省账户", "actionBy": "css", "selector": "td:nth-child(2)" }` |');
+lines.push('| `candidates` | 多候选（按序尝试） | `{ "candidates": [ { "by": "role", ... }, { "by": "css", ... } ] }` |');
+lines.push('');
+
+lines.push('## 交互升级');
+lines.push('');
+lines.push('当步骤带 `verify` 且动作未生效时，框架自动升级：');
+lines.push('');
+lines.push('```');
+lines.push('R0 语义定位 + DOM 动作');
+lines.push('R1 语义定位 + 真实鼠标事件（坐标）');
+lines.push('R2 可交互祖先/子元素');
+lines.push('R3 键盘（focus + Enter）');
+lines.push('```');
+lines.push('');
+lines.push('`verify` 写法：');
+lines.push('');
+lines.push('```json');
+lines.push('{ "verify": { "kind": "selector", "target": { "by": "css", "selector": "#result" } } }');
+lines.push('{ "verify": { "kind": "text", "target": { "by": "css", "selector": "#status" }, "text": "成功" } }');
+lines.push('{ "verify": { "kind": "value", "target": { "by": "css", "selector": "#name" }, "value": "张三" } }');
+lines.push('{ "verify": { "kind": "url", "text": "/home" } }');
+lines.push('{ "verify": { "kind": "predicate", "expression": "() => window.ready === true" } }');
+lines.push('```');
+lines.push('');
+
+fs.mkdirSync(path.dirname(OUT), { recursive: true });
+fs.writeFileSync(OUT, lines.join('\n'), 'utf8');
+process.stdout.write(`已生成 ${OUT}\n`);

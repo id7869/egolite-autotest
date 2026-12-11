@@ -1,0 +1,133 @@
+/**
+ * StepIR 校验（纯函数，不触浏览器）。
+ *
+ * 与 src/core/actions.mjs、assertions.mjs 同源：动作/断言词表变化时这里自动跟随。
+ */
+
+import { ACTIONS, ACTION_NAMES, ASSERT_ACTION } from './actions.mjs';
+import { ASSERTIONS, ASSERTION_KINDS } from './assertions.mjs';
+
+export const STEP_STATUSES = ['passed', 'failed', 'skipped', 'needs_human'];
+
+export class StepIrError extends Error {
+  constructor(code, message, details = {}) {
+    super(message);
+    this.name = 'StepIrError';
+    this.code = code;
+    Object.assign(this, details);
+  }
+}
+
+/**
+ * 校验单个步骤。
+ * @param {object} step
+ * @returns {{ok: true} | {ok: false, issues: Array<{code,message,path}>}}
+ */
+export function validateStep(step) {
+  const issues = [];
+  const push = (code, message, path = '') => issues.push({ code, message, path });
+
+  if (!step || typeof step !== 'object') {
+    push('STEP_INVALID', '步骤必须是对象');
+    return { ok: false, issues };
+  }
+  if (!step.id || typeof step.id !== 'string') push('STEP_INVALID', '步骤缺少 id', 'id');
+  if (!step.action || typeof step.action !== 'string') {
+    push('STEP_INVALID', '步骤缺少 action', 'action');
+    return { ok: false, issues };
+  }
+  if (step.soft !== undefined && typeof step.soft !== 'boolean') {
+    push('STEP_INVALID', 'soft 必须是布尔值', 'soft');
+  }
+
+  const action = step.action;
+  if (action === ASSERT_ACTION) {
+    if (!step.assert || typeof step.assert !== 'object') {
+      push('ASSERT_INVALID', 'assert 动作缺少 assert 对象', 'assert');
+    } else {
+      const kind = step.assert.kind;
+      if (!kind) push('ASSERT_INVALID', '断言缺少 kind', 'assert.kind');
+      else if (!ASSERTION_KINDS.includes(kind)) {
+        push('ASSERT_UNKNOWN_KIND', `未知断言 kind：${kind}（可用：${ASSERTION_KINDS.join(', ')}）`, 'assert.kind');
+      } else {
+        const meta = ASSERTIONS[kind];
+        if (meta.target && !step.target) push('ASSERT_TARGET_REQUIRED', `断言 ${kind} 需要 target`, 'target');
+        // visual 的「期望」是基线文件，不需要 expected
+        if (meta.expected !== undefined && kind !== 'visual' && step.assert.expected === undefined) {
+          push('ASSERT_EXPECTED_REQUIRED', `断言 ${kind} 需要 expected`, 'assert.expected');
+        }
+        for (const field of meta.optional ?? []) {
+          if (['name', 'property', 'column', 'pattern', 'withinMs', 'since', 'expression', 'argument'].includes(field)) continue;
+        }
+        if (kind === 'attribute' && !step.assert.name) push('ASSERT_FIELD_REQUIRED', 'attribute 断言需要 name', 'assert.name');
+        if (kind === 'css' && !step.assert.property) push('ASSERT_FIELD_REQUIRED', 'css 断言需要 property', 'assert.property');
+        if (kind === 'row' && step.assert.column === undefined) {
+          push('ASSERT_FIELD_REQUIRED', 'row 断言需要 column', 'assert.column');
+        }
+        if (kind === 'predicate' && !step.assert.expression) {
+          push('ASSERT_FIELD_REQUIRED', 'predicate 断言需要 expression', 'assert.expression');
+        }
+        if (kind === 'visual' && !step.assert.name) {
+          push('ASSERT_FIELD_REQUIRED', 'visual 断言需要 name（基线名）', 'assert.name');
+        }
+      }
+    }
+    return { ok: issues.length === 0, issues };
+  }
+
+  if (!ACTION_NAMES.includes(action)) {
+    push('ACTION_UNKNOWN', `未知动作：${action}（可用：${ACTION_NAMES.join(', ')}）`, 'action');
+    return { ok: false, issues };
+  }
+
+  const meta = ACTIONS[action];
+  for (const field of meta.requires ?? []) {
+    const value = step[field];
+    if (value === undefined || value === null || value === '') {
+      push('ACTION_FIELD_REQUIRED', `动作 ${action} 缺少字段：${field}`, field);
+    }
+  }
+  if (step.target && !isValidTarget(step.target)) {
+    push('TARGET_INVALID', 'target 形状不合法（需要 by，或 candidates 数组）', 'target');
+  }
+  if (step.targetTo && !isValidTarget(step.targetTo)) {
+    push('TARGET_INVALID', 'targetTo 形状不合法', 'targetTo');
+  }
+  return { ok: issues.length === 0, issues };
+}
+
+export function isValidTarget(target) {
+  if (!target || typeof target !== 'object') return false;
+  if (Array.isArray(target.candidates)) return target.candidates.every(isValidTarget);
+  return typeof target.by === 'string' && target.by.length > 0;
+}
+
+/** 校验整组步骤 */
+export function validateSteps(steps) {
+  if (!Array.isArray(steps)) return { ok: false, issues: [{ code: 'STEPS_INVALID', message: 'steps 必须是数组', path: '' }] };
+  const issues = [];
+  const ids = new Set();
+  steps.forEach((step, index) => {
+    if (step?.id) {
+      if (ids.has(step.id)) issues.push({ code: 'STEP_ID_DUPLICATE', message: `步骤 id 重复：${step.id}`, path: `steps[${index}].id` });
+      ids.add(step.id);
+    }
+    const r = validateStep(step);
+    if (!r.ok) for (const issue of r.issues) issues.push({ ...issue, path: issue.path ? `steps[${index}].${issue.path}` : `steps[${index}]` });
+  });
+  return { ok: issues.length === 0, issues };
+}
+
+/** 统计能力覆盖（用于框架自检/文档） */
+export function capabilitySummary() {
+  const byGroup = {};
+  for (const [name, meta] of Object.entries(ACTIONS)) {
+    byGroup[meta.group] = byGroup[meta.group] ?? [];
+    byGroup[meta.group].push(name);
+  }
+  return {
+    actions: ACTION_NAMES.length,
+    assertions: ASSERTION_KINDS.length,
+    actionsByGroup: byGroup,
+  };
+}

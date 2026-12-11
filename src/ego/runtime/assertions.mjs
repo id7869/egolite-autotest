@@ -1,0 +1,281 @@
+/**
+ * 通用断言执行（运行时侧）。
+ *
+ * 所有断言按 Web-First 语义：轮询直到满足或超时；失败抛 AssertionError（含 expected/actual）。
+ * 与前端无关：取值统一走 evaluate / page 原生 API。
+ */
+
+import { resolveCss } from './locator.mjs';
+import { evalWithArg } from './eval.mjs';
+import { withQuery, COUNT_SOURCE } from './query.mjs';
+
+export class AssertionError extends Error {
+  constructor(message, details = {}) {
+    super(message);
+    this.name = 'AssertionError';
+    this.code = 'ASSERTION_MISMATCH';
+    Object.assign(this, details);
+  }
+}
+
+const POLL_INTERVAL_MS = 150;
+
+/**
+ * @param {object} page ego Page
+ * @param {object} step { assert: {kind, expected, ...}, target?, timeoutMs? }
+ */
+export async function runAssertion(page, step, deps = {}) {
+  const assertion = step.assert ?? {};
+  const kind = assertion.kind;
+  const expected = assertion.expected;
+  const timeoutMs = step.timeoutMs ?? 5000;
+  const deadline = Date.now() + timeoutMs;
+  let actual;
+  let lastError = null;
+
+  while (Date.now() < deadline) {
+    try {
+      actual = await readActual(page, step, assertion, deps);
+      if (compare(kind, actual, expected, assertion)) return { actual };
+      lastError = null;
+    } catch (error) {
+      lastError = error;
+    }
+    await page.waitForTimeout(POLL_INTERVAL_MS);
+  }
+
+  if (lastError) {
+    throw new AssertionError(`断言取值失败 [${kind}]：${lastError.message}`, { kind, expected, cause: lastError.message });
+  }
+  throw new AssertionError(`断言失败 [${kind}] expected=${JSON.stringify(expected)} actual=${JSON.stringify(actual)}`, {
+    kind,
+    expected,
+    actual,
+  });
+}
+
+async function readActual(page, step, assertion, deps = {}) {
+  const kind = assertion.kind;
+
+  if (kind === 'url') return page.url();
+  if (kind === 'title') return page.title();
+  if (kind === 'predicate') return evalWithArg(page, assertion.expression, assertion.argument);
+  if (kind === 'requestMade' || kind === 'responseStatus' || kind === 'responseBody') {
+    return readNetwork(page, assertion, deps);
+  }
+  if (kind === 'noConsoleErrors' || kind === 'consoleContains') {
+    return readConsole(page, assertion, deps);
+  }
+  if (kind === 'noBusinessError' || kind === 'businessMessage') {
+    return readBusinessMessages(page, assertion);
+  }
+  if (kind === 'visual') {
+    // 视觉断言需要 PNG 与基线对比：不在页面内求值，交给执行器处理
+    throw new AssertionError('visual 断言需由执行器处理（截图 + 基线比对）', { kind });
+  }
+  if (kind === 'rowCount') {
+    const css = await resolveCss(page, step.target);
+    return withQuery(page, COUNT_SOURCE, css);
+  }
+  if (kind === 'row') {
+    return readRowCell(page, step.target, assertion);
+  }
+
+  const css = await resolveCss(page, step.target);
+
+  if (kind === 'visible' || kind === 'hidden') {
+    const visible = await withQuery(
+      page,
+      '(find, raw) => { const el = find(raw); if (!el) return false; const r = el.getBoundingClientRect(); const s = el.ownerDocument.defaultView.getComputedStyle(el); return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none"; }',
+      css,
+    );
+    return kind === 'visible' ? visible : !visible;
+  }
+  if (kind === 'attached' || kind === 'detached') {
+    const exists = await withQuery(page, '(find, raw) => !!find(raw)', css);
+    return kind === 'attached' ? exists : !exists;
+  }
+  if (kind === 'enabled' || kind === 'disabled') {
+    const enabled = await withQuery(
+      page,
+      '(find, raw) => { const el = find(raw); if (!el) return false; return !el.disabled && el.getAttribute("aria-disabled") !== "true" && !el.classList.contains("is-disabled"); }',
+      css,
+    );
+    return kind === 'enabled' ? enabled : !enabled;
+  }
+  if (kind === 'checked') {
+    return withQuery(
+      page,
+      '(find, raw) => { const el = find(raw); if (!el) return false; if (el.type === "checkbox" || el.type === "radio") return el.checked; return el.getAttribute("aria-checked") === "true" || el.classList.contains("is-checked"); }',
+      css,
+    );
+  }
+  if (kind === 'editable') {
+    return withQuery(
+      page,
+      '(find, raw) => { const el = find(raw); if (!el) return false; if (el.readOnly || el.disabled) return false; return el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName); }',
+      css,
+    );
+  }
+  if (kind === 'focused') {
+    return withQuery(page, '(find, raw) => { const el = find(raw); return !!el && el.ownerDocument.activeElement === el; }', css);
+  }
+  if (kind === 'inViewport') {
+    return withQuery(
+      page,
+      '(find, raw) => { const el = find(raw); if (!el) return false; const r = el.getBoundingClientRect(); const w = el.ownerDocument.defaultView; return r.top >= 0 && r.left >= 0 && r.bottom <= w.innerHeight && r.right <= w.innerWidth; }',
+      css,
+    );
+  }
+  if (kind === 'value') {
+    return withQuery(page, '(find, raw) => { const el = find(raw); return el ? el.value : null; }', css);
+  }
+  if (kind === 'attribute') {
+    return withQuery(page, '(find, a) => { const el = find(a.raw); return el ? el.getAttribute(a.name) : null; }', { raw: css, name: assertion.name });
+  }
+  if (kind === 'css') {
+    return withQuery(
+      page,
+      '(find, a) => { const el = find(a.raw); if (!el) return null; const w = el.ownerDocument.defaultView; return w.getComputedStyle(el).getPropertyValue(a.property); }',
+      { raw: css, property: assertion.property },
+    );
+  }
+  if (kind === 'class') {
+    return withQuery(page, '(find, raw) => { const el = find(raw); return el ? el.className : null; }', css);
+  }
+  if (kind === 'count') {
+    return withQuery(page, COUNT_SOURCE, css);
+  }
+  // text / exactText
+  return withQuery(
+    page,
+    '(find, raw) => { const el = find(raw); if (!el) return null; return (el.innerText || el.textContent || "").replace(/\\s+/g, " ").trim(); }',
+    css,
+  );
+}
+
+async function readRowCell(page, target, assertion) {
+  const css = await resolveCss(page, target);
+  return withQuery(
+    page,
+    '(find, a) => { const el = find(a.raw); const row = el && el.closest("tr"); if (!row) return null; const cells = Array.from(row.cells).map((td) => (td.innerText || td.textContent || "").replace(/\\s+/g, " ").trim()); if (typeof a.column === "number") return cells[a.column] !== undefined ? cells[a.column] : null; const idx = cells.indexOf(a.column); return idx >= 0 ? cells[idx] : null; }',
+    { raw: css, column: assertion.column },
+  );
+}
+
+async function readNetwork(page, assertion, deps = {}) {
+  // 优先用事件泵（非消耗）；无泵时回退到 page.events()
+  if (deps?.pump) await deps.pump.flush();
+  const events = deps?.pump ? deps.pump.snapshot('network') : await page.events();
+  const pattern = assertion.pattern ? new RegExp(assertion.pattern) : null;
+  const match = (url) => (pattern ? pattern.test(url) : true);
+
+  if (assertion.kind === 'requestMade') {
+    const hit = events.find(
+      (e) => e.method === 'Network.requestWillBeSent' && match(e.params?.request?.url ?? ''),
+    );
+    return Boolean(hit);
+  }
+  if (assertion.kind === 'responseStatus') {
+    const hit = events.find(
+      (e) => e.method === 'Network.responseReceived' && match(e.params?.response?.url ?? ''),
+    );
+    return hit ? hit.params.response.status : null;
+  }
+  // responseBody：先找响应，再取 body
+  const hit = events.find(
+    (e) => e.method === 'Network.responseReceived' && match(e.params?.response?.url ?? ''),
+  );
+  if (!hit) return null;
+  try {
+    const body = await page.cdp('Network.getResponseBody', { requestId: hit.params.requestId });
+    return body?.body ?? null;
+  } catch {
+    return null;
+  }
+}
+
+async function readConsole(page, assertion, deps = {}) {
+  if (deps?.pump) await deps.pump.flush();
+  const events = deps?.pump ? deps.pump.snapshot('console') : await page.events();
+  const messages = events
+    .filter((e) => e.method === 'Runtime.consoleAPICalled')
+    .map((e) => ({
+      type: e.params?.type,
+      text: (e.params?.args ?? []).map((a) => a.value ?? a.description ?? '').join(' '),
+    }));
+  if (assertion.kind === 'noConsoleErrors') {
+    const errors = messages.filter((m) => m.type === 'error');
+    return errors.length === 0;
+  }
+  const expected = String(assertion.expected ?? '');
+  return messages.some((m) => m.text.includes(expected));
+}
+
+async function readBusinessMessages(page, assertion) {
+  const messages = await page.evaluate((customSelectors) => {
+    const visible = (el) => {
+      const r = el.getBoundingClientRect();
+      const s = getComputedStyle(el);
+      return r.width > 0 && r.height > 0 && s.display !== 'none' && s.visibility !== 'hidden';
+    };
+    const selectors = [
+      '.el-message', '.elPlus-message', '.el-notification', '.elPlus-notification',
+      '.ant-message', '.ant-notification', '.vxe-message',
+      '[class*="message"]', '[class*="toast"]', '[class*="notify"]', '[role="alert"]',
+      ...(customSelectors ?? []),
+    ];
+    return [...new Set(selectors.flatMap((s) => [...document.querySelectorAll(s)]))]
+      .filter(visible)
+      .map((el) => (el.innerText || '').replace(/\s+/g, ' ').trim())
+      .filter(Boolean);
+  }, assertion.selectors ?? []);
+
+  if (assertion.kind === 'noBusinessError') {
+    // 业务错误通常包含这些词；可用 assertion.pattern 覆盖
+    const errorPattern = assertion.pattern ? new RegExp(assertion.pattern) : /不允许|失败|错误|异常|不能|禁止|已存在|无权限|请填写|请选择/;
+    const hit = messages.find((m) => errorPattern.test(m));
+    return hit === undefined ? true : false;
+  }
+  const expected = String(assertion.expected ?? '');
+  return messages.some((m) => m.includes(expected));
+}
+
+function compare(kind, actual, expected, assertion) {
+  const equals = () => {
+    if (typeof expected === 'boolean') return Boolean(actual) === expected;
+    if (typeof expected === 'number') return Number(actual) === expected;
+    return String(actual ?? '') === String(expected ?? '');
+  };
+  switch (kind) {
+    case 'visible':
+    case 'hidden':
+    case 'attached':
+    case 'detached':
+    case 'enabled':
+    case 'disabled':
+    case 'checked':
+    case 'editable':
+    case 'focused':
+    case 'inViewport':
+    case 'noConsoleErrors':
+    case 'noBusinessError':
+    case 'requestMade':
+      return Boolean(actual) === (expected === true || expected === 'true');
+    case 'count':
+    case 'rowCount':
+    case 'responseStatus':
+      return Number(actual) === Number(expected);
+    case 'text':
+    case 'class':
+    case 'businessMessage':
+    case 'consoleContains':
+    case 'responseBody':
+      return String(actual ?? '').includes(String(expected ?? ''));
+    case 'url':
+    case 'title':
+      return String(actual ?? '').includes(String(expected ?? ''));
+    default:
+      return equals();
+  }
+}

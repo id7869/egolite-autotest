@@ -1,0 +1,260 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { parseCsv, parseJsonDataset, applyRow, collectVariables, expandByDataset } from '../src/core/dataset.mjs';
+import { runTest, runSuite, filterByTags, filterByName } from '../src/core/runner.mjs';
+import { renderConsoleSummary, renderHtmlReport } from '../src/core/report.mjs';
+
+/* ------------------------------ dataset ------------------------------ */
+
+test('CSV 解析：基本行/列', () => {
+  const r = parseCsv('名字,额度\n张三,100\n李四,200\n');
+  assert.deepEqual(r.columns, ['名字', '额度']);
+  assert.equal(r.rows.length, 2);
+  assert.deepEqual(r.rows[0], { 名字: '张三', 额度: '100' });
+});
+
+test('CSV 解析：引号与转义', () => {
+  const r = parseCsv('a,b\n"含,逗号","含""引号"""\n');
+  assert.deepEqual(r.rows[0], { a: '含,逗号', b: '含"引号"' });
+});
+
+test('CSV 解析：列数不一致报错', () => {
+  assert.throws(() => parseCsv('a,b\n1,2,3\n'), (e) => e.code === 'DATASET_INVALID');
+});
+
+test('JSON 数据集：对象数组', () => {
+  const r = parseJsonDataset('[{"a":"1"},{"a":"2","b":"3"}]');
+  assert.deepEqual(r.columns, ['a', 'b']);
+  assert.equal(r.rows[0].b, '');
+  assert.equal(r.rows[1].b, '3');
+});
+
+test('变量收集与替换', () => {
+  const step = { id: 's1', action: 'fill', value: '{{名字}}', target: { by: 'label', text: '{{标签}}' } };
+  assert.deepEqual(collectVariables(step).sort(), ['名字', '标签'].sort());
+  const { value, missing } = applyRow(step, { 名字: '张三' });
+  assert.equal(value.value, '张三');
+  assert.deepEqual(value.target.text, '{{标签}}');
+  assert.deepEqual(missing, ['标签']);
+});
+
+test('数据集展开为逐行单元', () => {
+  const steps = [{ id: 's1', action: 'fill', value: '{{名字}}' }];
+  const units = expandByDataset(steps, { columns: ['名字'], rows: [{ 名字: 'A' }, { 名字: 'B' }] });
+  assert.equal(units.length, 2);
+  assert.equal(units[1].steps[0].value, 'B');
+  assert.equal(units[0].rowIndex, 0);
+});
+
+test('无数据集时返回单单元', () => {
+  const units = expandByDataset([{ id: 's1', action: 'reload' }], null);
+  assert.equal(units.length, 1);
+  assert.equal(units[0].rowIndex, null);
+});
+
+/* ------------------------------ runner ------------------------------ */
+
+/** 假 runner：可控制成功/失败 */
+function fakeRunner(behavior) {
+  const calls = [];
+  const fn = async (steps, options) => {
+    calls.push({ steps, options });
+    const outcome = behavior(steps, options, calls.length);
+    return { data: { steps: outcome.failed ? [{ id: 'x', action: 'click', status: 'failed', error: { category: 'TIMEOUT', message: 'boom' }, durationMs: 5 }] : [{ id: 'x', action: 'click', status: 'passed', durationMs: 5 }], failed: outcome.failed } };
+  };
+  fn.calls = calls;
+  return fn;
+}
+
+test('runTest：全部通过', async () => {
+  const runner = fakeRunner(() => ({ failed: false }));
+  const r = await runTest({ name: 't1', steps: [{ id: 's1', action: 'reload' }] }, runner);
+  assert.equal(r.status, 'passed');
+  assert.equal(r.stats.rows, 1);
+  assert.equal(r.stats.flaky, 0);
+});
+
+test('runTest：数据驱动逐行执行', async () => {
+  const runner = fakeRunner(() => ({ failed: false }));
+  const dataset = { columns: ['n'], rows: [{ n: 'A' }, { n: 'B' }] };
+  const r = await runTest({ name: 't2', steps: [{ id: 's1', action: 'reload' }], dataset }, runner);
+  assert.equal(r.stats.rows, 2);
+  assert.equal(runner.calls.length, 2);
+  assert.ok(runner.calls[0].options.spaceName.startsWith('t2'));
+});
+
+test('runTest：重试后通过记为 flaky', async () => {
+  let n = 0;
+  const runner = fakeRunner(() => ({ failed: n++ === 0 }));
+  const r = await runTest({ name: 't3', steps: [{ id: 's1', action: 'reload' }], options: { retries: 1 } }, runner);
+  assert.equal(r.status, 'passed');
+  assert.equal(r.rows[0].attempts, 2);
+  assert.equal(r.rows[0].flaky, true);
+  assert.equal(r.stats.flaky, 1);
+});
+
+test('runTest：重试耗尽仍失败', async () => {
+  const runner = fakeRunner(() => ({ failed: true }));
+  const r = await runTest({ name: 't4', steps: [{ id: 's1', action: 'reload' }], options: { retries: 2 } }, runner);
+  assert.equal(r.status, 'failed');
+  assert.equal(r.rows[0].attempts, 3);
+  assert.equal(r.rows[0].error.category, 'TIMEOUT');
+});
+
+test('runTest：runner 抛错记为失败', async () => {
+  const runner = async () => { throw Object.assign(new Error('ego 崩溃'), { code: 'ENVIRONMENT' }); };
+  const r = await runTest({ name: 't5', steps: [{ id: 's1', action: 'reload' }] }, runner);
+  assert.equal(r.status, 'failed');
+  assert.equal(r.rows[0].error.code, 'ENVIRONMENT');
+});
+
+test('runSuite：钩子执行顺序', async () => {
+  const events = [];
+  const runner = fakeRunner(() => ({ failed: false }));
+  const hooks = {
+    beforeAll: async () => events.push('beforeAll'),
+    beforeEach: async () => events.push('beforeEach'),
+    afterEach: async () => events.push('afterEach'),
+    afterAll: async () => events.push('afterAll'),
+  };
+  const suite = {
+    name: 's',
+    tests: [
+      { name: 'a', steps: [{ id: 's1', action: 'reload' }] },
+      { name: 'b', steps: [{ id: 's1', action: 'reload' }] },
+    ],
+  };
+  const r = await runSuite(suite, runner, hooks);
+  assert.equal(r.status, 'passed');
+  assert.deepEqual(events, ['beforeAll', 'beforeEach', 'afterEach', 'beforeEach', 'afterEach', 'afterAll']);
+});
+
+test('runSuite：部分失败汇总', async () => {
+  let n = 0;
+  const runner = fakeRunner(() => ({ failed: n++ === 1 }));
+  const suite = {
+    name: 's',
+    tests: [
+      { name: 'a', steps: [{ id: 's1', action: 'reload' }] },
+      { name: 'b', steps: [{ id: 's1', action: 'reload' }] },
+    ],
+  };
+  const r = await runSuite(suite, runner);
+  assert.equal(r.status, 'failed');
+  assert.equal(r.stats.tests, 2);
+  assert.equal(r.stats.passed, 1);
+  assert.equal(r.stats.failed, 1);
+});
+
+test('runSuite：测试异常不影响其它测试', async () => {
+  let n = 0;
+  const runner = async () => {
+    if (n++ === 0) throw new Error('boom');
+    return { data: { steps: [], failed: false } };
+  };
+  const suite = { name: 's', tests: [{ name: 'a', steps: [{ id: 's1', action: 'reload' }] }, { name: 'b', steps: [{ id: 's1', action: 'reload' }] }] };
+  const r = await runSuite(suite, runner);
+  assert.equal(r.stats.tests, 2);
+  assert.ok(r.results.some((x) => x.status === 'passed'));
+});
+
+test('筛选：标签与名称', () => {
+  const tests = [
+    { name: '登录测试', options: { tags: ['smoke'] } },
+    { name: '开户测试', options: { tags: ['regression'] } },
+  ];
+  assert.equal(filterByTags(tests, ['smoke']).length, 1);
+  assert.equal(filterByTags(tests, []).length, 2);
+  assert.equal(filterByName(tests, '开户').length, 1);
+});
+
+/* ------------------------------ report ------------------------------ */
+
+function sampleResult() {
+  return {
+    name: 'demo',
+    status: 'failed',
+    startedAt: new Date().toISOString(),
+    finishedAt: new Date().toISOString(),
+    stats: { tests: 1, passed: 0, failed: 1, errored: 0, rows: 1, rowPassed: 0, rowFailed: 1, flaky: 0, durationMs: 1234 },
+    results: [
+      {
+        name: 't',
+        status: 'failed',
+        stats: { rows: 1, passed: 0, failed: 1, flaky: 0, durationMs: 1234 },
+        rows: [
+          {
+            rowIndex: null,
+            status: 'failed',
+            attempts: 1,
+            steps: [
+              { id: 's1', action: 'goto', status: 'passed', durationMs: 10, intent: '打开' },
+              {
+                id: 's2', action: 'click', status: 'failed', durationMs: 20, intent: '点击',
+                error: { category: 'LOCATOR_NOT_FOUND', message: '未找到 <button>' },
+                escalation: [{ round: 'R0', result: 'no-effect' }],
+                evidence: { url: 'http://x', title: 'X', interactive: [], console: [], network: [] },
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+}
+
+test('控制台摘要包含失败步骤与分类', () => {
+  const text = renderConsoleSummary(sampleResult());
+  assert.ok(text.includes('demo'));
+  assert.ok(text.includes('LOCATOR_NOT_FOUND'));
+  assert.ok(text.includes('s2'));
+});
+
+test('HTML 报告转义与结构', () => {
+  const html = renderHtmlReport(sampleResult());
+  assert.ok(html.includes('<!doctype html>'));
+  assert.ok(html.includes('&lt;button&gt;'), '错误信息中的尖括号应被转义');
+  assert.ok(html.includes('交互升级'));
+  assert.ok(html.includes('失败现场'));
+});
+
+/* ------------------------------ 附件与重试 ------------------------------ */
+
+import { resolveAttachments } from '../src/core/dataset.mjs';
+import fsx from 'node:fs';
+import osx from 'node:os';
+import pathx from 'node:path';
+import { classifyError, isRetryable } from '../src/ego/runtime/executor.mjs';
+
+test('附件解析：{{附件:名}} → 绝对路径', () => {
+  const dir = fsx.mkdtempSync(pathx.join(osx.tmpdir(), 'nl-ego-files-'));
+  fsx.writeFileSync(pathx.join(dir, 'a.png'), 'x');
+  const steps = [{ id: 's1', action: 'setInputFiles', files: ['{{附件:a.png}}'] }];
+  const out = resolveAttachments(steps, dir);
+  assert.equal(out[0].files[0], pathx.join(dir, 'a.png'));
+});
+
+test('附件解析：缺文件报 ASSET_NOT_FOUND', () => {
+  const dir = fsx.mkdtempSync(pathx.join(osx.tmpdir(), 'nl-ego-files-'));
+  const steps = [{ id: 's1', action: 'setInputFiles', files: ['{{附件:nope.png}}'] }];
+  assert.throws(() => resolveAttachments(steps, dir), (e) => e.code === 'ASSET_NOT_FOUND');
+});
+
+test('附件解析：路径越界报 ASSET_INVALID', () => {
+  const dir = fsx.mkdtempSync(pathx.join(osx.tmpdir(), 'nl-ego-files-'));
+  const steps = [{ id: 's1', action: 'setInputFiles', files: ['{{附件:../escape.png}}'] }];
+  assert.throws(() => resolveAttachments(steps, dir), (e) => e.code === 'ASSET_INVALID');
+});
+
+test('错误分类：可重试与不可重试', () => {
+  assert.equal(classifyError(new Error('Timeout 5000ms exceeded')).retryable, true);
+  assert.equal(classifyError(new Error('net::ERR_CONNECTION_RESET')).retryable, true);
+  assert.equal(classifyError(Object.assign(new Error('x'), { code: 'PAGE_UNHEALTHY' })).retryable, true);
+  assert.equal(classifyError(Object.assign(new Error('x'), { code: 'ASSERTION_MISMATCH' })).retryable, false);
+  assert.equal(classifyError(new Error('matched 0 elements')).retryable, false);
+  assert.equal(classifyError(Object.assign(new Error('x'), { code: 'FRONTEND_MODULE_ERROR' })).systemDefect, true);
+  assert.equal(isRetryable({ category: 'TIMEOUT' }), true);
+  assert.equal(isRetryable({ category: 'TIMEOUT' }, { transient: false }), false, 'ego transient=false 优先');
+  assert.equal(isRetryable({ category: 'ASSERTION_MISMATCH' }, { transient: true }), true, 'ego transient=true 优先');
+});

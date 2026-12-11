@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>通用能力验证站</title>
+<style>
+  body { font-family: sans-serif; padding: 16px; }
+  .hidden { display: none; }
+  .box { border: 1px solid #ccc; padding: 8px; margin: 8px 0; }
+  #status { color: #060; }
+  #biz { color: #b00; }
+</style>
+</head>
+<body>
+  <h1>通用能力验证站</h1>
+
+  <div class="box">
+    <label for="username">用户名</label>
+    <input id="username" name="username" placeholder="请输入用户名">
+    <label for="password">密码</label>
+    <input id="password" name="password" type="password" placeholder="请输入密码">
+    <label for="city">城市</label>
+    <select id="city" name="city">
+      <option value="">请选择</option>
+      <option value="cq">城市A</option>
+      <option value="cd">城市B</option>
+    </select>
+    <label><input type="checkbox" id="agree"> 同意协议</label>
+    <button id="submit" type="button">提交</button>
+    <button id="disabledBtn" type="button" disabled>禁用按钮</button>
+    <button id="hoverBtn" type="button">悬停我</button>
+    <button id="dblBtn" type="button">双击我</button>
+    <button id="rightBtn" type="button">右击我</button>
+  </div>
+
+  <div class="box">
+    <input type="file" id="file" aria-label="上传文件">
+    <button id="uploadBtn" type="button">上传</button>
+    <button id="alertBtn" type="button">弹窗</button>
+    <a id="newPageLink" href="child.html" target="_blank">打开子页面</a>
+  </div>
+
+  <div class="box">
+    <table id="grid" border="1">
+      <thead><tr><th>账户类型</th><th>额度</th><th>状态</th></tr></thead>
+      <tbody>
+        <tr><td>缺省账户</td><td>20000</td><td>正常</td></tr>
+        <tr><td>临时账户</td><td>5000</td><td>冻结</td></tr>
+        <tr><td>专用账户</td><td>8000</td><td>正常</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="box">
+    <div id="delayed">加载中</div>
+  </div>
+
+  <div class="box">
+    <p id="status">未提交</p>
+    <p id="biz" class="hidden" role="alert"></p>
+    <p id="counter">0</p>
+    <p id="hoverState">未悬停</p>
+    <p id="dblState">未双击</p>
+    <p id="rightState">未右击</p>
+    <p id="uploadState">未上传</p>
+    <p id="dialogState">未弹窗</p>
+  </div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+
+    $('submit').addEventListener('click', () => {
+      const user = $('username').value.trim();
+      const city = $('city').value;
+      if (!user) {
+        $('status').textContent = '请填写用户名';
+        $('biz').textContent = '校验失败：用户名不能为空';
+        $('biz').classList.remove('hidden');
+        return;
+      }
+      $('biz').classList.add('hidden');
+      $('status').textContent = '已提交：' + user + ' / ' + (city || '未选城市');
+      $('counter').textContent = String(Number($('counter').textContent) + 1);
+      console.log('submit ok', user);
+    });
+
+    $('hoverBtn').addEventListener('mouseenter', () => { $('hoverState').textContent = '已悬停'; });
+    $('dblBtn').addEventListener('dblclick', () => { $('dblState').textContent = '已双击'; });
+    $('rightBtn').addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      $('rightState').textContent = '已右击';
+    });
+    $('uploadBtn').addEventListener('click', () => $('file').click());
+    $('file').addEventListener('change', (e) => {
+      $('uploadState').textContent = '已上传：' + (e.target.files[0]?.name ?? '');
+    });
+    $('alertBtn').addEventListener('click', () => {
+      const ok = confirm('确认执行？');
+      $('dialogState').textContent = ok ? '已确认' : '已取消';
+    });
+
+    // 延迟渲染：模拟 SPA/微前端加载时序
+    setTimeout(() => {
+      const d = $('delayed');
+      if (d) { d.textContent = '内容已就绪'; d.setAttribute('data-ready', 'true'); }
+    }, 600);
+
+    // 供 predicate 断言使用
+    window.__appState = { submitted: 0 };
+    const orig = $('submit').click.bind($('submit'));
+    $('submit').addEventListener('click', () => { window.__appState.submitted += 1; });
+  </script>
+</body>
+</html>

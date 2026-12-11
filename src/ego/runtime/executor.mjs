@@ -1,0 +1,1308 @@
+/**
+ * 通用执行器（运行在 ego 内嵌 Node 中）。
+ *
+ * 职责：
+ * 1. 按动作词表分发执行（导航/交互/键盘/鼠标/页面/等待/对话框/网络/存储/仿真/代码）；
+ * 2. 交互类动作带「效果校验 + 升级重试」：DOM 动作无效时升级为真实鼠标事件；
+ * 3. 断言统一走 assertions.mjs（Web-First 轮询）；
+ * 4. 失败自动采集证据（快照/截图/console/network）；
+ * 5. 输出结构化结果（步骤状态/耗时/错误分类/升级轮次）。
+ *
+ * 纪律：只用官方 helper 与 page.cdp()，不修改 ego。
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { resolveTarget, resolveCss, LocatorError } from './locator.mjs';
+import { runAssertion, AssertionError } from './assertions.mjs';
+import { evalWithArg, waitForExpression } from './eval.mjs';
+import { createEventPump } from './event-pump.mjs';
+
+const DEFAULT_ACTION_TIMEOUT_MS = 5000;
+const DEFAULT_NAV_TIMEOUT_MS = 20000;
+const DEFAULT_ASSERT_TIMEOUT_MS = 5000;
+
+/** 主入口 */
+export async function run(input) {
+  const spaceName = input.spaceName || `nl-ego-${Date.now()}`;
+  const task = await taskSpace(spaceName);
+  const pages = await task.pages();
+  let page = pages[0] ?? task.page('p1');
+
+  const ctx = {
+    task,
+    page,
+    getPage: () => page,
+    setPage: (p) => { page = p; },
+    options: input.options ?? {},
+    consoleBuffer: [],
+    networkBuffer: [],
+    evidence: [],
+    consoleErrors: [],
+    consoleCapture: false,
+  };
+
+  // 尽早开启 console 捕获（ego 默认隐藏 console）：必须在导航前开启，
+  // 否则页面加载期发生的前端错误（模块缺失/构建错误）不会被 CDP 上报。
+  if (input.captureConsole !== false) {
+    ctx.consoleCapture = true;
+    await page.cdp('egoAutomated.disable').catch(() => undefined);
+    await page.cdp('Runtime.enable').catch(() => undefined);
+  }
+
+  // 事件泵：统一 drain page.events()（消耗式），供证据/断言/健康检查共用
+  let pump = createEventPump(page);
+  pump.start();
+  ctx.pump = pump;
+  const rebindPump = (nextPage) => {
+    try { void pump.stop(); } catch {}
+    pump = createEventPump(nextPage);
+    pump.start();
+    ctx.pump = pump;
+  };
+  ctx.rebindPump = rebindPump;
+
+  // trace（可选）：在整批步骤期间采集，产物写入 evidenceDir/trace.json
+  const traceEnabled = Boolean(input.options?.trace);
+  if (traceEnabled) {
+    await page.cdp('Tracing.start', { categories: 'devtools.timeline', transferMode: 'ReturnAsStream' }).catch(() => undefined);
+  }
+
+  const results = [];
+  let failed = false;
+
+  const softFailures = [];
+  for (const step of input.steps ?? []) {
+    const maxAttempts = Math.max(1, Number(step.retries ?? ctx.options.stepRetries ?? 0) + 1);
+    let record = null;
+    const retryHistory = [];
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      const startedAt = Date.now();
+      record = {
+        id: step.id,
+        action: step.action,
+        intent: step.intent ?? '',
+        status: 'passed',
+        escalation: [],
+      };
+      try {
+        ctx.currentStepId = step.id;
+        await executeStep(ctx, step, record);
+        record.durationMs = Date.now() - startedAt;
+        if (attempt > 1) { record.retries = attempt - 1; record.retryHistory = retryHistory; }
+        break;
+      } catch (error) {
+        record.durationMs = Date.now() - startedAt;
+        const classified = classifyError(error);
+        record.status = 'failed';
+        record.error = classified;
+        if (retryHistory.length > 0) { record.retries = retryHistory.length; record.retryHistory = retryHistory; }
+        // 步骤级重试：只对「可能瞬时」的错误重试
+        if (attempt < maxAttempts && isRetryable(classified, error)) {
+          retryHistory.push({ attempt, category: classified.category, message: classified.message });
+          await page.waitForTimeout(Math.min(2000, 300 * attempt)).catch(() => undefined);
+          continue;
+        }
+        break;
+      }
+    }
+
+    {
+      if (record?.status === 'failed') {
+        if (step.soft === true) {
+          record.status = 'soft-failed';
+          softFailures.push(record.id);
+        } else {
+          record.evidence = await collectEvidence(ctx, step).catch(() => null);
+          failed = true;
+        }
+      }
+      results.push(record);
+      if (record?.status === 'failed' && step.soft !== true && input.stopOnFailure !== false) break;
+      if (record?.status === 'passed' && step.evidence) {
+        record.evidence = await collectEvidence(ctx, step).catch(() => null);
+      }
+      // 录屏帧随步骤推进落盘，避免长时间堆积
+      if (ctx.screencast) await drainScreencast(ctx).catch(() => undefined);
+    }
+  }
+
+  if (traceEnabled) {
+    await page.cdp('Tracing.end', {}).catch(() => undefined);
+    await dumpTrace(page, ctx.options?.evidenceDir, ctx.pump).catch(() => undefined);
+  }
+
+  const summary = {
+    spaceId: task.spaceId,
+    spaceName,
+    page: page.label,
+    url: await safe(() => page.url()),
+    title: await safe(() => page.title()),
+    steps: results,
+    failed,
+    // 软断言失败：不中断执行，但会让用例判为失败（可配置 strictSoft=false 放宽）
+    softFailures,
+    softFailed: softFailures.length > 0,
+  };
+
+  try { await pump.stop(); } catch {}
+
+  if (input.finish !== false) {
+    await task.finish({ keep: [] }).catch(() => undefined);
+  }
+  return summary;
+}
+
+/* ------------------------------------------------------------------ 动作分发 */
+
+async function executeStep(ctx, step, record) {
+  const action = step.action;
+  const page = ctx.getPage();
+
+  switch (action) {
+    // ---------------------------------------------------------------- 导航
+    case 'goto':
+      await page.goto(step.url, { timeout: step.timeoutMs ?? DEFAULT_NAV_TIMEOUT_MS });
+      return;
+    case 'reload':
+      await page.reload({ timeout: step.timeoutMs ?? DEFAULT_NAV_TIMEOUT_MS });
+      return;
+    case 'goBack':
+      await page.evaluate(() => history.back());
+      await page.waitForTimeout(step.settleMs ?? 500);
+      return;
+    case 'goForward':
+      await page.evaluate(() => history.forward());
+      await page.waitForTimeout(step.settleMs ?? 500);
+      return;
+
+    // ---------------------------------------------------------------- 元素交互（带升级）
+    case 'click':
+    case 'dblclick':
+    case 'rightclick':
+    case 'hover':
+    case 'check':
+    case 'uncheck':
+      return interact(ctx, step, record, action);
+
+    case 'fill':
+      return fillWithVerify(ctx, step, record);
+    case 'clear':
+      return fillWithVerify(ctx, step, record, '');
+    case 'type':
+      return typeAction(ctx, step);
+    case 'press':
+      return pressAction(ctx, step);
+    case 'select':
+      return selectAction(ctx, step, record);
+    case 'focus': {
+      const sel = await resolveTarget(page, step.target);
+      await page.focus(sel.selector, { timeout: step.timeoutMs ?? DEFAULT_ACTION_TIMEOUT_MS });
+      return;
+    }
+    case 'blur': {
+      const css = await resolveCss(page, step.target);
+      await page.evaluate((raw) => document.querySelector(raw)?.blur(), css);
+      return;
+    }
+    case 'scrollIntoView': {
+      const css = await resolveCss(page, step.target);
+      await page.evaluate((raw) => document.querySelector(raw)?.scrollIntoView({ block: 'center' }), css);
+      return;
+    }
+    case 'dragTo': {
+      const from = await resolveTarget(page, step.target);
+      const to = await resolveTarget(page, step.targetTo);
+      await page.dragAndDrop(from.selector, to.selector, { timeout: step.timeoutMs ?? DEFAULT_ACTION_TIMEOUT_MS });
+      return;
+    }
+    case 'setInputFiles': {
+      const sel = await resolveTarget(page, step.target);
+      await page.setInputFiles(sel.selector, step.files);
+      return;
+    }
+    case 'dispatchEvent': {
+      const css = await resolveCss(page, step.target);
+      await page.evaluate(
+        ({ raw, type, init }) => {
+          const el = document.querySelector(raw);
+          if (!el) throw new Error('element not found');
+          el.dispatchEvent(new Event(type, init ?? { bubbles: true }));
+        },
+        { raw: css, type: step.eventType, init: step.eventInit },
+      );
+      return;
+    }
+
+    // ---------------------------------------------------------------- 键盘
+    case 'keyboardDown':
+      await page.keyboard.down(step.key);
+      return;
+    case 'keyboardUp':
+      await page.keyboard.up(step.key);
+      return;
+    case 'keyboardPress':
+      await page.keyboard.press(step.key);
+      return;
+    case 'keyboardType':
+      await page.keyboard.type(step.value);
+      return;
+    case 'insertText':
+      await page.keyboard.insertText(step.value);
+      return;
+    case 'paste':
+      await page.keyboard.paste(step.value);
+      return;
+
+    // ---------------------------------------------------------------- 鼠标
+    case 'mouseMove':
+      await page.mouse.move(step.x, step.y);
+      return;
+    case 'mouseClick':
+      await page.mouse.click(step.x, step.y, {
+        ...(step.button ? { button: step.button } : {}),
+        ...(step.clickCount ? { clickCount: step.clickCount } : {}),
+      });
+      return;
+    case 'mouseDown':
+      await page.mouse.move(step.x, step.y);
+      await page.mouse.down();
+      return;
+    case 'mouseUp':
+      await page.mouse.move(step.x, step.y);
+      await page.mouse.up();
+      return;
+    case 'mouseWheel':
+      await page.mouse.wheel(step.deltaX, step.deltaY);
+      return;
+    case 'tap':
+      await page.cdp('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [{ x: step.x, y: step.y }],
+      });
+      await page.cdp('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      return;
+
+    // ---------------------------------------------------------------- 页面
+    case 'newPage': {
+      const p = await ctx.task.newPage();
+      if (step.label) p.label = step.label;
+      ctx.setPage(p);
+      ctx.rebindPump?.(p);
+      return;
+    }
+    case 'switchPage': {
+      const all = await ctx.task.pages();
+      const hit = all.find((p) => p.label === step.label);
+      if (!hit) throw new Error(`标签页不存在：${step.label}`);
+      ctx.setPage(hit);
+      ctx.rebindPump?.(hit);
+      return;
+    }
+    case 'closePage': {
+      const target = step.label
+        ? (await ctx.task.pages()).find((p) => p.label === step.label)
+        : ctx.getPage();
+      if (target) await target.close();
+      const rest = await ctx.task.pages();
+      if (rest.length > 0) ctx.setPage(rest[0]);
+      return;
+    }
+    case 'screenshot':
+      // 截图有已知偶发超时（ego issue #620：窗口从未显示时 captureScreenshot 挂起）。
+      // 通用策略：重试一次；仍失败则降级为 DOM 快照 + 明确标记，不让整条用例失败。
+      for (let attempt = 1; attempt <= 2; attempt += 1) {
+        try {
+          await page.screenshot({
+            ...(step.path ? { path: step.path } : {}),
+            ...(step.fullPage ? { fullPage: true } : {}),
+            ...(step.clip ? { clip: step.clip } : {}),
+          });
+          return;
+        } catch (error) {
+          if (attempt === 2) {
+            if (step.required === true) throw error;
+            record.degraded = {
+              kind: 'screenshot',
+              reason: String(error?.message ?? error).slice(0, 200),
+              fallback: 'snapshot',
+              hint: 'ego 窗口未显示时 captureScreenshot 会挂起（issue #620）；请保持 ego 窗口可见',
+            };
+            record.snapshot = await safe(() => page.snapshot());
+            return;
+          }
+          await page.waitForTimeout(500);
+        }
+      }
+      return;
+    case 'snapshot': {
+      const snap = await page.snapshot(step.scope ? { scope: step.scope } : undefined);
+      record.snapshot = snap;
+      return;
+    }
+    case 'pdf': {
+      const r = await page.cdp('Page.printToPDF', { printBackground: true });
+      record.pdfBase64Length = r?.data?.length ?? 0;
+      if (step.path) {
+        const fs = await import('node:fs/promises');
+        await fs.writeFile(step.path, Buffer.from(r.data, 'base64'));
+      }
+      return;
+    }
+    case 'mhtml': {
+      const r = await page.cdp('Page.captureSnapshot', { format: 'mhtml' });
+      if (step.path) {
+        const fs = await import('node:fs/promises');
+        await fs.writeFile(step.path, r.data, 'utf8');
+      }
+      return;
+    }
+
+    // ---------------------------------------------------------------- 等待
+    case 'waitForSelector': {
+      const sel = await resolveTarget(page, step.target);
+      await page.waitForSelector(sel.selector, {
+        state: step.state ?? 'visible',
+        timeout: step.timeoutMs ?? DEFAULT_ACTION_TIMEOUT_MS,
+      });
+      return;
+    }
+    case 'waitForFunction':
+      await waitForExpression(page, step.expression, step.argument, {
+        timeout: step.timeoutMs ?? DEFAULT_ACTION_TIMEOUT_MS,
+      });
+      return;
+    case 'waitForLoadState':
+      await page.waitForLoadState(step.state ?? 'load', { timeout: step.timeoutMs ?? DEFAULT_NAV_TIMEOUT_MS });
+      return;
+    case 'waitForTimeout':
+      await page.waitForTimeout(step.ms);
+      return;
+    case 'waitForURL':
+      await page.waitForURL(step.pattern, { timeout: step.timeoutMs ?? DEFAULT_NAV_TIMEOUT_MS });
+      return;
+    case 'waitForResponse':
+    case 'waitForRequest':
+      await waitForNetwork(page, step, ctx.pump);
+      return;
+    case 'waitForDownload': {
+      const download = await page.waitForEvent('download', { timeout: step.timeoutMs ?? 30000 });
+      if (step.saveAs) await download.saveAs(step.saveAs);
+      record.download = { url: download.url(), filename: download.suggestedFilename() };
+      return;
+    }
+    case 'waitForPopup': {
+      const popup = await page.waitForEvent('popup', { timeout: step.timeoutMs ?? 10000 });
+      record.popup = { label: popup.label };
+      return;
+    }
+
+    // ---------------------------------------------------------------- 对话框
+    case 'acceptDialog': {
+      const ok = await page.acceptDialog(step.promptText);
+      if (ok === false && step.required !== false) throw new Error('没有待处理的对话框');
+      return;
+    }
+    case 'dismissDialog': {
+      const ok = await page.dismissDialog();
+      if (ok === false && step.required !== false) throw new Error('没有待处理的对话框');
+      return;
+    }
+    case 'uploadFileChooser': {
+      const chooserPromise = page.waitForFileChooser({ timeout: step.timeoutMs ?? 10000 });
+      if (step.trigger) {
+        const sel = await resolveTarget(page, step.trigger);
+        await page.click(sel.selector, { timeout: DEFAULT_ACTION_TIMEOUT_MS });
+      }
+      const chooser = await chooserPromise;
+      await chooser.setFiles(step.files);
+      return;
+    }
+
+    // ---------------------------------------------------------------- 网络
+    case 'mockRoute': {
+      await page.cdp('Fetch.enable', { patterns: [{ urlPattern: step.pattern, requestStage: 'Request' }] });
+      // 注意：Fetch 拦截需要事件循环配合；这里只登记，由外部轮询处理
+      record.mockEnabled = true;
+      return;
+    }
+    case 'blockURLs':
+      await page.cdp('Network.setBlockedURLs', { urls: step.patterns });
+      return;
+    case 'recordNetwork': {
+      const events = await page.events();
+      record.network = normalizeNetwork(events);
+      if (step.path) {
+        const fs = await import('node:fs/promises');
+        await fs.writeFile(step.path, JSON.stringify(record.network, null, 2), 'utf8');
+      }
+      return;
+    }
+
+    // ---------------------------------------------------------------- 存储
+    case 'getCookie': {
+      record.cookie = await page.evaluate(() => document.cookie);
+      return;
+    }
+    case 'setCookie':
+      await page.cdp('Network.setCookie', {
+        name: step.name,
+        value: step.value,
+        ...(step.domain ? { domain: step.domain } : {}),
+        ...(step.path ? { path: step.path } : {}),
+        ...(step.httpOnly ? { httpOnly: true } : {}),
+        ...(step.secure ? { secure: true } : {}),
+        ...(step.sameSite ? { sameSite: step.sameSite } : {}),
+      });
+      return;
+    case 'clearOrigin': {
+      const origin = step.origin ?? new URL(await page.url()).origin;
+      await page.cdp('Storage.clearDataForOrigin', {
+        origin,
+        storageTypes: step.storageTypes ?? 'cookies,local_storage,session_storage',
+      });
+      return;
+    }
+    case 'getLocalStorage': {
+      const origin = step.origin ?? new URL(await page.url()).origin;
+      const r = await page.cdp('DOMStorage.getDOMStorageItems', {
+        storageId: { securityOrigin: origin, isLocalStorage: true },
+      });
+      record.localStorage = step.key
+        ? Object.fromEntries((r.entries ?? []).filter(([k]) => k === step.key))
+        : Object.fromEntries(r.entries ?? []);
+      return;
+    }
+    case 'setLocalStorage': {
+      const origin = step.origin ?? new URL(await page.url()).origin;
+      await page.cdp('DOMStorage.setDOMStorageItem', {
+        storageId: { securityOrigin: origin, isLocalStorage: true },
+        key: step.key,
+        value: step.value,
+      });
+      return;
+    }
+    case 'saveStorageState': {
+      const fs = await import('node:fs/promises');
+      const origin = step.origin ?? new URL(await page.url()).origin;
+      const cookies = await page.evaluate(() => document.cookie);
+      const ls = await page.cdp('DOMStorage.getDOMStorageItems', {
+        storageId: { securityOrigin: origin, isLocalStorage: true },
+      });
+      const state = {
+        origin,
+        cookies,
+        localStorage: Object.fromEntries(ls.entries ?? []),
+        note: 'ego 原生禁止读取 httpOnly cookie；此状态仅含非 httpOnly 部分',
+      };
+      await fs.writeFile(step.path, JSON.stringify(state, null, 2), 'utf8');
+      return;
+    }
+    case 'loadStorageState': {
+      const fs = await import('node:fs/promises');
+      const state = JSON.parse(await fs.readFile(step.path, 'utf8'));
+      for (const pair of String(state.cookies ?? '').split(';')) {
+        const [name, ...rest] = pair.trim().split('=');
+        if (!name) continue;
+        await page.cdp('Network.setCookie', {
+          name,
+          value: rest.join('='),
+          domain: new URL(state.origin).hostname,
+          path: '/',
+        }).catch(() => undefined);
+      }
+      for (const [key, value] of Object.entries(state.localStorage ?? {})) {
+        await page.cdp('DOMStorage.setDOMStorageItem', {
+          storageId: { securityOrigin: state.origin, isLocalStorage: true },
+          key,
+          value: String(value),
+        }).catch(() => undefined);
+      }
+      return;
+    }
+
+    // ---------------------------------------------------------------- 仿真
+    case 'setViewport':
+      await page.cdp('Emulation.setDeviceMetricsOverride', {
+        width: step.width,
+        height: step.height,
+        deviceScaleFactor: step.deviceScaleFactor ?? 1,
+        mobile: step.mobile ?? false,
+      });
+      return;
+    case 'setTimezone':
+      await page.cdp('Emulation.setTimezoneOverride', { timezoneId: step.timezoneId });
+      return;
+    case 'setLocale':
+      await page.cdp('Emulation.setLocaleOverride', { locale: step.locale });
+      return;
+    case 'setUserAgent':
+      await page.cdp('Emulation.setUserAgentOverride', { userAgent: step.userAgent });
+      return;
+    case 'setGeolocation':
+      await page.cdp('Emulation.setGeolocationOverride', {
+        latitude: step.latitude,
+        longitude: step.longitude,
+        accuracy: step.accuracy ?? 10,
+      });
+      return;
+    case 'setMedia':
+      await page.cdp('Emulation.setEmulatedMedia', { media: step.media });
+      return;
+    case 'setOffline':
+      await page.cdp('Network.emulateNetworkConditions', {
+        offline: step.offline,
+        latency: 0,
+        downloadThroughput: -1,
+        uploadThroughput: -1,
+      });
+      return;
+    case 'setPermission':
+      await ctx.task.cdp('Browser.setPermission', {
+        permission: { name: step.permission },
+        setting: step.setting,
+        ...(step.origin ? { origin: step.origin } : {}),
+      });
+      return;
+    case 'setClock':
+      await page.cdp('Emulation.setVirtualTimePolicy', {
+        policy: step.policy,
+        ...(step.budget ? { budget: step.budget } : {}),
+      });
+      return;
+    case 'addInitScript':
+      await page.cdp('Page.addScriptToEvaluateOnNewDocument', { source: step.source });
+      return;
+
+    // ---------------------------------------------------------------- 代码与人机
+    case 'evaluate':
+      record.result = await evalWithArg(page, step.expression, step.argument);
+      return;
+    case 'handoff':
+      await ctx.task.handOff();
+      record.handoff = { reason: step.reason ?? 'manual', at: new Date().toISOString() };
+      return;
+    case 'waitForControl': {
+      const r = await ctx.task.waitForControl({ timeout: step.timeoutMs ?? 600000 });
+      record.control = r;
+      return;
+    }
+
+    // ---------------------------------------------------------------- 稳健性
+    case 'waitForHealthy': {
+      const health = await waitForHealthy(page, step, ctx);
+      record.health = health;
+      return;
+    }
+    case 'reloadUntilHealthy': {
+      const attempts = Math.max(1, Number(step.maxAttempts ?? 3));
+      const history = [];
+      let last = null;
+      for (let attempt = 1; attempt <= attempts; attempt += 1) {
+        if (attempt > 1) {
+          try {
+            await page.reload({ timeout: step.timeoutMs ?? DEFAULT_NAV_TIMEOUT_MS });
+          } catch (error) {
+            history.push({ attempt, reload: String(error?.message ?? error).slice(0, 120) });
+            continue;
+          }
+        }
+        try {
+          last = await waitForHealthy(page, step, ctx);
+          history.push({ attempt, ok: true, ...last });
+          break;
+        } catch (error) {
+          history.push({ attempt, ok: false, reason: String(error?.message ?? error).slice(0, 160) });
+        }
+      }
+      record.health = { attempts: history };
+      if (!last || last.ok !== true) {
+        const err = new Error(`页面在 ${attempts} 次重载后仍未就绪：${JSON.stringify(history.slice(-1))}`);
+        err.code = 'PAGE_UNHEALTHY';
+        throw err;
+      }
+      return;
+    }
+
+    // ---------------------------------------------------------------- 录屏（视频取证）
+    case 'startScreencast': {
+      const dir = path.resolve(step.dir);
+      fs.mkdirSync(dir, { recursive: true });
+      ctx.screencast = { dir, frames: 0 };
+      await page.cdp('Page.startScreencast', {
+        format: 'jpeg',
+        quality: step.quality ?? 60,
+        maxWidth: step.maxWidth ?? 1280,
+        maxHeight: step.maxHeight ?? 720,
+      });
+      record.screencast = { dir, started: true };
+      return;
+    }
+    case 'stopScreencast': {
+      if (!ctx.screencast) return;
+      await drainScreencast(ctx).catch(() => undefined);
+      await page.cdp('Page.stopScreencast', {}).catch(() => undefined);
+      const manifest = { dir: ctx.screencast.dir, frames: ctx.screencast.frames, stoppedAt: new Date().toISOString() };
+      if (manifest.frames === 0) {
+        manifest.degraded = {
+          kind: 'screencast',
+          reason: '未收到录屏帧',
+          hint: 'ego 窗口需可见且页面在前台；后台/最小化窗口不产生 screencastFrame',
+        };
+        record.degraded = manifest.degraded;
+      }
+      fs.writeFileSync(path.join(ctx.screencast.dir, 'screencast.json'), JSON.stringify(manifest, null, 2), 'utf8');
+      record.screencast = manifest;
+      ctx.screencast = null;
+      return;
+    }
+
+    // ---------------------------------------------------------------- 断言
+    case 'assert': {
+      if (step.assert?.kind === 'visual') {
+        // 基线目录由外层注入（options.visualBaselineDir）；缺省放到当前工作目录下 .visual-baselines
+        const visual = await runVisualAssertion(
+          ctx,
+          { ...step, assert: { baselineDir: ctx.options.visualBaselineDir ?? '.visual-baselines', ...step.assert } },
+          record,
+        );
+        record.assertion = visual;
+        if (visual.status === 'failed') {
+          const err = new AssertionError(visual.message, { kind: 'visual', ...visual });
+          throw err;
+        }
+        return;
+      }
+      const r = await runAssertion(page, step, { pump: ctx.pump });
+      record.assertion = { kind: step.assert.kind, expected: step.assert.expected, actual: r.actual };
+      return;
+    }
+
+    default:
+      throw new Error(`不支持的动作：${action}`);
+  }
+}
+
+/* ------------------------------------------------------------------ 交互升级 */
+
+/**
+ * 交互升级阶梯：
+ * R0 语义定位 + DOM 动作
+ * R1 语义定位 + 真实鼠标坐标点击
+ * R2 可交互祖先/子元素重试
+ * R3 键盘（focus + Enter/Space）
+ *
+ * 触发条件：动作后 `verify` 未通过（如选择未生效、状态未变）。
+ */
+async function interact(ctx, step, record, action) {
+  const page = ctx.getPage();
+  const timeout = step.timeoutMs ?? DEFAULT_ACTION_TIMEOUT_MS;
+  const attempts = [];
+
+  // R0: DOM 动作
+  const resolved = await resolveTarget(page, step.target);
+  try {
+    await performAction(page, resolved.selector, action, step);
+    if (await verifyEffect(page, step)) return;
+    attempts.push({ round: 'R0', result: 'no-effect' });
+  } catch (error) {
+    attempts.push({ round: 'R0', result: error.message });
+  }
+
+  // 后续升级需要真正的 CSS；role/xpath 等先转成 CSS（打标记）
+  const css = await safeCss(page, step.target, resolved);
+
+  // R1: 真实鼠标点击
+  if (action === 'click' || action === 'rightclick' || action === 'dblclick' || action === 'check' || action === 'uncheck') {
+    const pos = css ? await centerOf(page, css) : null;
+    if (pos) {
+      try {
+        await page.mouse.click(pos.x, pos.y, {
+          ...(action === 'rightclick' ? { button: 'right' } : {}),
+          ...(action === 'dblclick' ? { clickCount: 2 } : {}),
+        });
+        if (await verifyEffect(page, step)) {
+          record.escalation = attempts.concat({ round: 'R1', result: 'ok' });
+          return;
+        }
+        attempts.push({ round: 'R1', result: 'no-effect' });
+      } catch (error) {
+        attempts.push({ round: 'R1', result: error.message });
+      }
+    }
+  }
+
+  // R2: 可交互祖先
+  try {
+    const ancestor = css ? await interactiveAncestor(page, css) : null;
+    if (ancestor) {
+      await page.click(ancestor, { timeout });
+      if (await verifyEffect(page, step)) {
+        record.escalation = attempts.concat({ round: 'R2', result: 'ok' });
+        return;
+      }
+      attempts.push({ round: 'R2', result: 'no-effect' });
+    }
+  } catch (error) {
+    attempts.push({ round: 'R2', result: error.message });
+  }
+
+  // R3: 键盘
+  try {
+    await page.focus(resolved.selector, { timeout });
+    await page.keyboard.press('Enter');
+    if (await verifyEffect(page, step)) {
+      record.escalation = attempts.concat({ round: 'R3', result: 'ok' });
+      return;
+    }
+    attempts.push({ round: 'R3', result: 'no-effect' });
+  } catch (error) {
+    attempts.push({ round: 'R3', result: error.message });
+  }
+
+  record.escalation = attempts;
+  // 根因归类：首轮若明确「匹配 0 个元素」，报 LOCATOR_NOT_FOUND（比 ACTION_NO_EFFECT 更准确、也更不可重试）
+  const zeroMatch = attempts.length > 0 && /matched 0 elements|0 elements|未命中|no element/i.test(String(attempts[0].result));
+  const err = new Error(
+    zeroMatch
+      ? `定位未命中（已尝试 ${attempts.length} 轮）：${action} ${JSON.stringify(step.target)}`
+      : `交互未生效（已尝试 ${attempts.length} 轮）：${action} ${JSON.stringify(step.target)}`,
+  );
+  err.code = zeroMatch ? 'LOCATOR_NOT_FOUND' : 'ACTION_NO_EFFECT';
+  err.attempts = attempts;
+  throw err;
+}
+
+/** 取得可直接用于 querySelector 的 CSS；失败返回 null */
+async function safeCss(page, target, resolved) {
+  if (resolved?.css) return resolved.css;
+  try {
+    return await resolveCss(page, target);
+  } catch {
+    return null;
+  }
+}
+
+async function performAction(page, selector, action, step) {
+  const timeout = step.timeoutMs ?? DEFAULT_ACTION_TIMEOUT_MS;
+  switch (action) {
+    case 'click':
+      await page.click(selector, {
+        timeout,
+        ...(step.button ? { button: step.button } : {}),
+        ...(step.clickCount ? { clickCount: step.clickCount } : {}),
+      });
+      return;
+    case 'dblclick':
+      await page.dblclick(selector, { timeout });
+      return;
+    case 'rightclick':
+      await page.click(selector, { timeout, button: 'right' });
+      return;
+    case 'hover':
+      await page.hover(selector, { timeout });
+      return;
+    case 'check':
+    case 'uncheck':
+      await page.click(selector, { timeout });
+      return;
+  }
+}
+
+/** 效果校验：只有 step.verify 存在时才判定 */
+async function verifyEffect(page, step) {
+  if (!step.verify) return true;
+  const deadline = Date.now() + (step.verify.timeoutMs ?? 1500);
+  while (Date.now() < deadline) {
+    if (await checkVerify(page, step.verify)) return true;
+    await page.waitForTimeout(100);
+  }
+  return false;
+}
+
+async function checkVerify(page, verify) {
+  if (verify.kind === 'selector') {
+    const css = await resolveCss(page, verify.target).catch(() => null);
+    if (!css) return false;
+    return page.evaluate((raw) => !!document.querySelector(raw), css);
+  }
+  if (verify.kind === 'text') {
+    const css = await resolveCss(page, verify.target).catch(() => null);
+    if (!css) return false;
+    return page.evaluate(
+      ({ raw, text }) => (document.querySelector(raw)?.innerText ?? '').includes(text),
+      { raw: css, text: verify.text },
+    );
+  }
+  if (verify.kind === 'value') {
+    const css = await resolveCss(page, verify.target).catch(() => null);
+    if (!css) return false;
+    return page.evaluate(
+      ({ raw, value }) => document.querySelector(raw)?.value === value,
+      { raw: css, value: verify.value },
+    );
+  }
+  if (verify.kind === 'url') return page.url().then((u) => u.includes(verify.text));
+  if (verify.kind === 'predicate') return page.evaluate(verify.expression, verify.argument);
+  return true;
+}
+
+async function centerOf(page, css) {
+  const raw = css?.startsWith('loc=css:') ? css.slice('loc=css:'.length) : css;
+  if (!raw) return null;
+  return page.evaluate((selector) => {
+    const el = document.querySelector(selector);
+    if (!el) return null;
+    el.scrollIntoView({ block: 'center' });
+    const r = el.getBoundingClientRect();
+    return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
+  }, raw);
+}
+
+async function interactiveAncestor(page, css) {
+  const raw = css?.startsWith('loc=css:') ? css.slice('loc=css:'.length) : css;
+  if (!raw) return null;
+  return page.evaluate((selector) => {
+    const el = document.querySelector(selector);
+    const hit = el?.closest('button,a,[role="button"],label,[onclick]');
+    if (!hit) return null;
+    const token = 'anc' + Date.now().toString(36);
+    hit.setAttribute('data-nltest', token);
+    return `loc=css:[data-nltest="${token}"]`;
+  }, raw);
+}
+
+/* ------------------------------------------------------------------ 其它动作 */
+
+async function fillWithVerify(ctx, step, record, forcedValue) {
+  const page = ctx.getPage();
+  const value = forcedValue !== undefined ? forcedValue : step.value ?? '';
+  const sel = await resolveTarget(page, step.target);
+  await page.fill(sel.selector, value, { timeout: step.timeoutMs ?? DEFAULT_ACTION_TIMEOUT_MS });
+
+  if (step.verify !== false) {
+    const css = sel.css ?? (sel.selector.startsWith('loc=css:') ? sel.selector.slice('loc=css:'.length) : null);
+    if (css) {
+      const actual = await page.evaluate((raw) => document.querySelector(raw)?.value, css);
+      if (String(actual ?? '') !== String(value)) {
+        // 升级：聚焦 + 全选 + 逐字输入
+        record.escalation = [{ round: 'R0', result: 'value-mismatch' }];
+        await page.focus(sel.selector, { timeout: 3000 });
+        await page.keyboard.press('ControlOrMeta+A');
+        await page.keyboard.type(value);
+        const retry = await page.evaluate((raw) => document.querySelector(raw)?.value, css);
+        if (String(retry ?? '') !== String(value)) {
+          const err = new Error(`填充未生效：expected=${JSON.stringify(value)} actual=${JSON.stringify(retry)}`);
+          err.code = 'ACTION_NO_EFFECT';
+          throw err;
+        }
+        record.escalation.push({ round: 'R1', result: 'ok' });
+      }
+    }
+  }
+}
+
+async function typeAction(ctx, step) {
+  const page = ctx.getPage();
+  if (step.target) {
+    const sel = await resolveTarget(page, step.target);
+    await page.focus(sel.selector, { timeout: step.timeoutMs ?? DEFAULT_ACTION_TIMEOUT_MS });
+  }
+  await page.keyboard.type(step.value);
+}
+
+async function pressAction(ctx, step) {
+  const page = ctx.getPage();
+  if (step.target) {
+    const sel = await resolveTarget(page, step.target);
+    await page.press(sel.selector, step.key, { timeout: step.timeoutMs ?? DEFAULT_ACTION_TIMEOUT_MS });
+  } else {
+    await page.keyboard.press(step.key);
+  }
+}
+
+async function selectAction(ctx, step, record) {
+  const page = ctx.getPage();
+  const sel = await resolveTarget(page, step.target);
+  await page.selectOption(sel.selector, step.value, { timeout: step.timeoutMs ?? DEFAULT_ACTION_TIMEOUT_MS });
+}
+
+/**
+ * 视觉断言（运行时侧）。
+ *
+ * 执行器只负责「截图 + 读写基线文件 + 返回差异数据」；
+ * 像素比对由外层（Node 侧 core/visual.mjs）完成 —— 运行时内不引入 zlib 依赖链。
+ */
+async function runVisualAssertion(ctx, step, record) {
+  const page = ctx.getPage();
+  const a = step.assert;
+  const fs = await import('node:fs/promises');
+  const path = await import('node:path');
+
+  const dir = a.baselineDir;
+  if (!dir) {
+    const err = new Error('visual 断言缺少 baselineDir（由执行器注入）');
+    err.code = 'VISUAL_INVALID';
+    throw err;
+  }
+  const safeName = String(a.name).replace(/[^\w一-龥-]+/g, '-');
+  const baselineFile = path.join(dir, safeName + '.png');
+  const actualFile = path.join(dir, safeName + '.actual.png');
+
+  // 截图（失败重试一次，规避 ego issue #620）
+  let png = null;
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    try {
+      png = await page.screenshot({
+        ...(a.clip ? { clip: a.clip } : {}),
+        ...(a.fullPage ? { fullPage: true } : {}),
+      });
+      break;
+    } catch (error) {
+      if (attempt === 2) {
+        const err = new Error('视觉断言截图失败：' + String(error?.message ?? error).slice(0, 160));
+        err.code = 'VISUAL_CAPTURE_FAILED';
+        throw err;
+      }
+      await page.waitForTimeout(500);
+    }
+  }
+
+  // ego 的 screenshot({path}) 返回路径；无 path 时写入临时目录，读回字节
+  let bytes;
+  if (typeof png === 'string') {
+    bytes = await fs.readFile(png);
+  } else if (Buffer.isBuffer(png)) {
+    bytes = png;
+  } else {
+    const err = new Error('截图未返回可读字节：' + typeof png);
+    err.code = 'VISUAL_CAPTURE_FAILED';
+    throw err;
+  }
+
+  await fs.mkdir(dir, { recursive: true });
+  await fs.writeFile(actualFile, bytes);
+
+  const baselineExists = await fs.stat(baselineFile).then(() => true).catch(() => false);
+  if (!baselineExists) {
+    if (a.update === true) {
+      await fs.writeFile(baselineFile, bytes);
+      return { status: 'created', name: a.name, baselineFile, actualFile, message: '已创建基线' };
+    }
+    return { status: 'missing', name: a.name, baselineFile, actualFile, message: '基线不存在（可用 update:true 创建）' };
+  }
+
+  // 把比对交给外层：这里返回路径，外层 runner 会调用 core/visual 计算
+  return { status: 'compare', name: a.name, baselineFile, actualFile, maxDiffRatio: a.maxDiffRatio ?? 0, threshold: a.threshold ?? 0.1 };
+}
+
+async function waitForNetwork(page, step, pump) {
+  const deadline = Date.now() + (step.timeoutMs ?? 10000);
+  const pattern = new RegExp(step.pattern);
+  while (Date.now() < deadline) {
+    if (pump) await pump.flush();
+    const events = pump ? pump.snapshot('network') : await page.events();
+    const method = step.action === 'waitForRequest' ? 'Network.requestWillBeSent' : 'Network.responseReceived';
+    const hit = events.find((e) => e.method === method && pattern.test(
+      step.action === 'waitForRequest' ? e.params?.request?.url ?? '' : e.params?.response?.url ?? '',
+    ));
+    if (hit) return;
+    await page.waitForTimeout(150);
+  }
+  const err = new Error(`等待网络事件超时：${step.pattern}`);
+  err.code = 'TIMEOUT';
+  throw err;
+}
+
+/**
+ * 页面健康检查（前端无关）。
+ *
+ * 判定条件（全部满足才算健康）：
+ * - 未命中 errorPatterns（默认含常见渲染错误文案）；
+ * - readyTarget 若给出：该元素可见；
+ * - readyExpression 若给出：页面表达式为真；
+ * - minRows 若给出：rowSelector 匹配数量 ≥ minRows。
+ */
+async function waitForHealthy(page, step, ctx) {
+  const timeoutMs = step.timeoutMs ?? 15000;
+  const deadline = Date.now() + timeoutMs;
+  const errorPatterns = step.errorPatterns ?? ['微应用渲染错误', '渲染错误', '页面加载失败', 'Failed to load'];
+  const consoleErrorPatterns = step.consoleErrorPatterns ?? [
+    'Cannot find module',
+    'Failed to resolve module',
+    'ChunkLoadError',
+    'Loading chunk',
+    'Uncaught SyntaxError',
+  ];
+  let last = null;
+
+  // console 捕获已在执行器启动时开启（必须早于导航）；这里只读取累积错误
+  const captureConsole = step.captureConsole !== false;
+
+  while (Date.now() < deadline) {
+    const state = await page.evaluate(
+      ({ patterns, rowSelector, minRows }) => {
+        const text = document.body?.innerText ?? '';
+        const errorHit = patterns.find((p) => text.includes(p)) ?? null;
+        const rowCount = rowSelector ? document.querySelectorAll(rowSelector).length : null;
+        return {
+          errorHit,
+          rowCount,
+          minRowsOk: minRows === undefined || minRows === null ? null : (rowCount ?? 0) >= Number(minRows),
+          bodyLength: text.length,
+        };
+      },
+      { patterns: errorPatterns, rowSelector: step.rowSelector, minRows: step.minRows },
+    );
+
+    let readyOk = true;
+    if (step.readyTarget) {
+      try {
+        const css = await resolveCss(page, step.readyTarget);
+        readyOk = await page.evaluate((raw) => {
+          const el = document.querySelector(raw);
+          if (!el) return false;
+          const r = el.getBoundingClientRect();
+          const s = getComputedStyle(el);
+          return r.width > 0 && r.height > 0 && s.display !== 'none' && s.visibility !== 'hidden';
+        }, css);
+      } catch {
+        readyOk = false;
+      }
+    }
+    let exprOk = true;
+    if (step.readyExpression) {
+      exprOk = await evalWithArg(page, step.readyExpression, step.readyArgument).catch(() => false);
+    }
+
+    // 识别前端模块/构建错误（比「渲染错误」文案更精确的根因）
+    // 从执行器启动时累积的 console 错误里找（覆盖导航期错误）
+    let consoleError = null;
+    if (captureConsole) {
+      if (ctx?.pump) await ctx.pump.flush();
+      const events = ctx?.pump ? ctx.pump.snapshot('console') : await page.events().catch(() => []);
+      const fresh = events
+        .filter((e) => e.method === 'Runtime.consoleAPICalled' && e.params?.type === 'error')
+        .map((e) => (e.params?.args ?? []).map((a) => a.value ?? a.description ?? '').join(' '));
+      if (ctx) ctx.consoleErrors.push(...fresh);
+      const pool = ctx ? ctx.consoleErrors : fresh;
+      const hits = pool.filter((text) => consoleErrorPatterns.some((p) => text.includes(p)));
+      if (hits.length > 0) consoleError = hits[hits.length - 1].slice(0, 300);
+    }
+
+    last = { ...state, readyOk, exprOk, consoleError };
+    const ok = !state.errorHit && !consoleError && readyOk && exprOk && state.minRowsOk !== false;
+    if (ok) return { ok: true, ...last };
+    await page.waitForTimeout(250);
+  }
+  const err = new Error(
+    '页面未就绪（' + timeoutMs + 'ms）：' + JSON.stringify(last) +
+      (last?.consoleError ? '；前端错误：' + last.consoleError : ''),
+  );
+  err.code = last?.consoleError ? 'FRONTEND_MODULE_ERROR' : 'PAGE_UNHEALTHY';
+  err.consoleError = last?.consoleError ?? null;
+  throw err;
+}
+
+/* ------------------------------------------------------------------ 证据与分类 */
+
+async function collectEvidence(ctx, step) {
+  const page = ctx.getPage();
+  const evidence = {};
+  evidence.url = await safe(() => page.url());
+  evidence.title = await safe(() => page.title());
+  evidence.snapshot = await safe(() => page.snapshot());
+  // 失败截图（默认开启；ego 窗口未显示时会挂起 → 重试一次后降级）
+  evidence.screenshot = await captureEvidenceScreenshot(ctx).catch(() => null);
+  evidence.interactive = await safe(() =>
+    page.evaluate(() =>
+      [...document.querySelectorAll('button,a,input,select,textarea,[role="button"],[role="menuitem"]')]
+        .filter((el) => {
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0;
+        })
+        .slice(0, 80)
+        .map((el) => ({
+          tag: el.tagName,
+          text: (el.innerText || el.value || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 40),
+          id: el.id || null,
+          name: el.name || null,
+          role: el.getAttribute('role') || null,
+        })),
+    ),
+  );
+  if (ctx?.pump) await ctx.pump.flush().catch(() => undefined);
+  evidence.console = await safe(async () => {
+    const events = ctx?.pump ? ctx.pump.snapshot('console') : await page.events();
+    return events
+      .filter((e) => e.method === 'Runtime.consoleAPICalled')
+      .map((e) => ({ type: e.params?.type, text: (e.params?.args ?? []).map((a) => a.value ?? '').join(' ') }));
+  });
+  evidence.network = await safe(async () => {
+    const events = ctx?.pump ? ctx.pump.snapshot('network') : await page.events();
+    return normalizeNetwork(events);
+  });
+  // 落盘（方案 §6.1）：evidenceDir 存在时，把证据写成文件，返回值里带文件路径
+  if (ctx.options?.evidenceDir) {
+    evidence.files = await persistEvidenceFiles(ctx.options.evidenceDir, step, evidence).catch(() => null);
+  }
+  return evidence;
+}
+
+/** 失败截图：成功返回 {path} 或 {bytesLength}；失败返回 null（降级） */
+async function captureEvidenceScreenshot(ctx) {
+  const page = ctx.getPage();
+  const dir = ctx.options?.evidenceDir;
+  const targetPath = dir ? path.join(dir, `screenshot-${sanitizeName(ctx.currentStepId ?? 'step')}.png`) : null;
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    try {
+      const out = await page.screenshot(targetPath ? { path: targetPath } : {});
+      if (typeof out === 'string' && fs.existsSync(out)) return { path: out, bytes: fs.statSync(out).size };
+      return { inline: true };
+    } catch {
+      if (attempt === 2) return null;
+      await page.waitForTimeout(400).catch(() => undefined);
+    }
+  }
+  return null;
+}
+
+/** 把证据写成文件：snapshot.yml / console.txt / network.json / interactive.json */
+async function persistEvidenceFiles(dir, step, evidence) {
+  const fsMod = fs;
+  const fsPath = path;
+  fsMod.mkdirSync(dir, { recursive: true });
+  const base = sanitizeName(step?.id ?? 'step');
+  const files = {};
+  if (typeof evidence.snapshot === 'string') {
+    const f = fsPath.join(dir, `snapshot-${base}.yml`);
+    fsMod.writeFileSync(f, evidence.snapshot, 'utf8');
+    files.snapshot = f;
+  }
+  if (Array.isArray(evidence.console)) {
+    const f = fsPath.join(dir, `console-${base}.txt`);
+    fsMod.writeFileSync(f, evidence.console.map((c) => `[${c.type}] ${c.text}`).join('\n'), 'utf8');
+    files.console = f;
+  }
+  if (Array.isArray(evidence.network)) {
+    const f = fsPath.join(dir, `network-${base}.json`);
+    fsMod.writeFileSync(f, JSON.stringify(evidence.network, null, 2), 'utf8');
+    files.network = f;
+  }
+  if (Array.isArray(evidence.interactive)) {
+    const f = fsPath.join(dir, `interactive-${base}.json`);
+    fsMod.writeFileSync(f, JSON.stringify(evidence.interactive, null, 2), 'utf8');
+    files.interactive = f;
+  }
+  if (evidence.screenshot?.path) files.screenshot = evidence.screenshot.path;
+  return files;
+}
+
+/** 导出 trace（Tracing.start/end + IO.read），写 evidenceDir/trace.json */
+async function dumpTrace(page, evidenceDir, pump) {
+  const deadline = Date.now() + 5000;
+  let stream = null;
+  while (Date.now() < deadline) {
+    const events = pump ? (await pump.flush(), pump.snapshot('trace')) : await page.events().catch(() => []);
+    const done = events.find((e) => e.method === 'Tracing.tracingComplete');
+    if (done) { stream = done.params?.stream ?? null; break; }
+    await page.waitForTimeout(150).catch(() => undefined);
+  }
+  if (!stream) return null;
+  let text = '';
+  for (let i = 0; i < 50; i += 1) {
+    const r = await page.cdp('IO.read', { handle: stream, size: 500000 }).catch(() => null);
+    if (!r) break;
+    text += r.data ?? '';
+    if (r.eof) break;
+  }
+  if (!text) return null;
+  if (!evidenceDir) return { bytes: text.length };
+  fs.mkdirSync(evidenceDir, { recursive: true });
+  const file = path.join(evidenceDir, 'trace.json');
+  fs.writeFileSync(file, text, 'utf8');
+  return { path: file, bytes: text.length };
+}
+
+/** 把事件泵里的录屏帧写盘并 ack */
+async function drainScreencast(ctx) {
+  const pump = ctx.pump;
+  if (!pump || !ctx.screencast) return;
+  await pump.flush().catch(() => undefined);
+  const frames = pump.snapshot('screencast');
+  if (frames.length === 0) return;
+  pump.clear('screencast');
+  const page = ctx.getPage();
+  for (const frame of frames) {
+    const data = frame.params?.data;
+    const sessionId = frame.params?.sessionId;
+    if (data) {
+      ctx.screencast.frames += 1;
+      const name = `frame-${String(ctx.screencast.frames).padStart(5, '0')}.jpg`;
+      fs.writeFileSync(path.join(ctx.screencast.dir, name), Buffer.from(data, 'base64'));
+    }
+    if (sessionId !== undefined) {
+      await page.cdp('Page.screencastFrameAck', { sessionId }).catch(() => undefined);
+    }
+  }
+}
+
+function sanitizeName(name) {
+  return String(name).replace(/[^\w一-龥-]+/g, '-').slice(0, 40) || 'step';
+}
+
+function normalizeNetwork(events) {
+  return events
+    .filter((e) => ['Network.requestWillBeSent', 'Network.responseReceived', 'Network.loadingFailed'].includes(e.method))
+    .map((e) => {
+      if (e.method === 'Network.requestWillBeSent') {
+        return { type: 'request', url: e.params?.request?.url, method: e.params?.request?.method, ts: e.params?.timestamp };
+      }
+      if (e.method === 'Network.responseReceived') {
+        return { type: 'response', url: e.params?.response?.url, status: e.params?.response?.status, mime: e.params?.response?.mimeType, ts: e.params?.timestamp };
+      }
+      return { type: 'failed', requestId: e.params?.requestId, error: e.params?.errorText, ts: e.params?.timestamp };
+    });
+}
+
+/** 可重试的错误分类（方案 P1-4：与 ego 的 transient/permanent 对齐） */
+export const RETRYABLE_CATEGORIES = new Set(['TIMEOUT', 'NAVIGATION', 'NETWORK', 'PAGE_UNHEALTHY']);
+
+export function isRetryable(classified, rawError) {
+  // ego 自带 transient 标记优先
+  if (rawError && rawError.transient === true) return true;
+  if (rawError && rawError.transient === false) return false;
+  return RETRYABLE_CATEGORIES.has(classified?.category);
+}
+
+export function classifyError(error) {
+  const message = String(error?.message ?? error);
+  const code = error?.error_code || error?.code;
+  const base = { name: error?.name, code, message };
+
+  if (code === 'ASSERTION_MISMATCH' || error instanceof AssertionError) return { ...base, category: 'ASSERTION_MISMATCH', retryable: false };
+  if (code === 'LOCATOR_NOT_FOUND' || /matched 0 elements|全部候选均未命中/.test(message)) return { ...base, category: 'LOCATOR_NOT_FOUND', retryable: false };
+  if (code === 'LOCATOR_AMBIGUOUS' || /matched \d+ elements|多命中/.test(message)) return { ...base, category: 'LOCATOR_AMBIGUOUS', retryable: false };
+  if (code === 'ACTION_NO_EFFECT') return { ...base, category: 'ACTION_NO_EFFECT', retryable: false };
+  // 前端模块/构建错误优先判定（比「页面未就绪」更精确，属系统缺陷）
+  if (code === 'FRONTEND_MODULE_ERROR' || /Cannot find module|ChunkLoadError|Loading chunk|Failed to resolve module/.test(message)) {
+    return { ...base, category: 'FRONTEND_MODULE_ERROR', systemDefect: true, retryable: false };
+  }
+  if (code === 'PAGE_UNHEALTHY' || /渲染错误|页面未就绪/.test(message)) return { ...base, category: 'PAGE_UNHEALTHY', retryable: true };
+  if (/timed out|timeout|EGO_DEADLINE/i.test(message)) return { ...base, category: 'TIMEOUT', retryable: true };
+  if (/navigation|context was destroyed|frame was detached/i.test(message)) return { ...base, category: 'NAVIGATION', retryable: true };
+  if (/net::ERR_|ECONN|ENOTFOUND|socket hang up/i.test(message)) return { ...base, category: 'NETWORK', retryable: true };
+  if (/\b40[13]\b|login|登录/i.test(message)) return { ...base, category: 'AUTH', retryable: false };
+  if (/EGO_TASK_SPACE_USER_IN_CONTROL/.test(String(code))) return { ...base, category: 'HUMAN_CONTROL', retryable: false };
+  if (/EGO_|ego-browser|page has been closed/i.test(message)) return { ...base, category: 'ENVIRONMENT', retryable: false };
+  return { ...base, category: 'UNKNOWN', retryable: false };
+}
+
+async function safe(fn) {
+  try {
+    return await fn();
+  } catch (error) {
+    return { error: String(error?.message ?? error) };
+  }
+}

@@ -1,0 +1,42 @@
+{
+  "name": "通用能力套件",
+  "defaults": { "retries": 0, "tags": ["smoke"] },
+  "tests": [
+    {
+      "name": "基础交互与断言",
+      "options": { "tags": ["smoke"] },
+      "steps": [
+        { "id": "a01", "action": "goto", "url": "http://127.0.0.1:4183/app.html" },
+        { "id": "a02", "action": "assert", "assert": { "kind": "title", "expected": "通用能力验证站" } },
+        { "id": "a03", "action": "fill", "target": { "by": "label", "text": "用户名" }, "value": "张三" },
+        { "id": "a04", "action": "select", "target": { "by": "label", "text": "城市" }, "value": "cq" },
+        { "id": "a05", "action": "click", "target": { "by": "role", "role": "button", "name": "提交" } },
+        { "id": "a06", "action": "assert", "target": { "by": "css", "selector": "#status" }, "assert": { "kind": "text", "expected": "已提交" } },
+        { "id": "a07", "action": "assert", "assert": { "kind": "noBusinessError", "expected": true } }
+      ]
+    },
+    {
+      "name": "数据驱动-逐行提交",
+      "options": { "tags": ["regression"] },
+      "dataset": "site/data/customers.csv",
+      "steps": [
+        { "id": "b01", "action": "goto", "url": "http://127.0.0.1:4183/app.html" },
+        { "id": "b02", "action": "fill", "target": { "by": "label", "text": "用户名" }, "value": "{{名字}}" },
+        { "id": "b03", "action": "select", "target": { "by": "label", "text": "城市" }, "value": "{{城市}}" },
+        { "id": "b04", "action": "click", "target": { "by": "role", "role": "button", "name": "提交" } },
+        { "id": "b05", "action": "assert", "target": { "by": "css", "selector": "#status" }, "assert": { "kind": "text", "expected": "{{名字}}" } }
+      ]
+    },
+    {
+      "name": "表格与上传",
+      "options": { "tags": ["smoke"] },
+      "steps": [
+        { "id": "c01", "action": "goto", "url": "http://127.0.0.1:4183/app.html" },
+        { "id": "c02", "action": "assert", "target": { "by": "css", "selector": "table#grid tbody tr" }, "assert": { "kind": "count", "expected": 3 } },
+        { "id": "c03", "action": "assert", "target": { "by": "row", "table": "#grid", "keyColumn": 0, "key": "临时账户", "actionBy": "css", "selector": "td:nth-child(3)" }, "assert": { "kind": "row", "column": 2, "expected": "冻结" } },
+        { "id": "c04", "action": "setInputFiles", "target": { "by": "css", "selector": "#file" }, "files": ["C:/Users/chengyx/orca/projects/egolite-autotest/tests/fixtures/site/upload.txt"] },
+        { "id": "c05", "action": "assert", "target": { "by": "css", "selector": "#uploadState" }, "assert": { "kind": "text", "expected": "upload.txt" } }
+      ]
+    }
+  ]
+}
