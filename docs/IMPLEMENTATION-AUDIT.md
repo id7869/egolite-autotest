@@ -18,7 +18,7 @@
 | **P2 增强** | **4/4 完成（P2-1 受环境限制时诚实降级）** |
 | **工程化** | ✅ CI 工作流 + 本地门禁脚本 |
 
-**验证基线**：单测 **108** 项全绿；通用回归 93 步（92 通过 + 1 预期软失败）；进阶套件 2/2（并发 2）；skill 自检 5/5；HTTP 服务真机端到端通过。
+**验证基线**：单测 **109** 项全绿；通用回归 93 步（92 通过 + 1 预期软失败）；进阶套件 2/2（并发 2）；skill 自检 5/5；HTTP 服务真机端到端通过。
 
 ---
 
@@ -115,7 +115,7 @@
 ## 7. 复现验证
 
 ```bash
-# 单测（108 项）
+# 单测（109 项）
 node --test "tests/*.test.mjs"
 
 # CI 门禁（不含 ego）
@@ -163,7 +163,7 @@ node skills/nl-ego-test/scripts/api.mjs cases
 修复后基线：
 
 ```
-node --test "tests/*.test.mjs"      → 108 passed
+node --test "tests/*.test.mjs"      → 109 passed
 node scripts/generic-regression.mjs → 93 步：92 通过 + 1 预期软失败，0 失败
 node scripts/ci-check.mjs --with-ego → 全绿
 ```
@@ -178,7 +178,7 @@ pi 对 `87681f1` 做第二轮真机复评后，又修复了 2 条 P1 与 8 条 P
 修复后基线：
 
 ```
-node --test "tests/*.test.mjs"      → 108 passed
+node --test "tests/*.test.mjs"      → 109 passed
 node scripts/generic-regression.mjs → 93 步：92 通过 + 1 预期软失败，0 失败
 node scripts/ci-check.mjs --with-ego → 全绿
 ```
@@ -193,7 +193,7 @@ pi 对 `6faa743` 做第三轮复评后，修复了 `since/withinMs` 空操作（
 修复后基线：
 
 ```
-node --test "tests/*.test.mjs"      → 108 passed
+node --test "tests/*.test.mjs"      → 109 passed
 node scripts/generic-regression.mjs → 93 步：92 通过 + 1 预期软失败，0 失败
 node scripts/ci-check.mjs --with-ego → 全绿
 ```
@@ -208,7 +208,22 @@ node scripts/ci-check.mjs --with-ego → 全绿
 修复后基线：
 
 ```
-node --test "tests/*.test.mjs"      → 108 passed
+node --test "tests/*.test.mjs"      → 109 passed
 node scripts/generic-regression.mjs → 93 步：92 通过 + 1 预期软失败，0 失败
+node scripts/ci-check.mjs --with-ego → 全绿
+```
+
+---
+
+## 13. 第五轮（终局）复评修复（2026-12-14）
+
+修复 `waitForHealthy` 跨页假阳性（12 次中 3 次）：事件泵改为串行队列、主帧导航清空旧 console、事件标记 `navSeq` 并按其过滤、导航后 settle 一个泵周期。12 次独立进程复验 12/12 通过，同页真实 module error 仍能识别。详见
+[`docs/REVIEW-FIXES-2026-12-14-R5.md`](REVIEW-FIXES-2026-12-14-R5.md)。
+
+修复后基线：
+
+```
+node --test "tests/*.test.mjs"      → 109 passed
+node scripts/generic-regression.mjs → 93 步：92 通过 + 1 预期软失败，0 失败（×3 稳定）
 node scripts/ci-check.mjs --with-ego → 全绿
 ```

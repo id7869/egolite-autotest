@@ -407,3 +407,32 @@ test('截图→视觉：截图返回有效 PNG 时比对链路可用', async () 
   const result = evaluateVisual({ actual, baseline: png, update: false });
   assert.equal(result.status, 'passed');
 });
+
+test('事件泵：主帧导航清空旧 console，flush 不会在途直接返回', async () => {
+  const { createEventPump } = await import('../src/ego/runtime/event-pump.mjs');
+  let calls = 0;
+  const page = {
+    events: async () => {
+      calls += 1;
+      if (calls === 1) {
+        await new Promise((r) => setTimeout(r, 20));
+        return [
+          { method: 'Runtime.consoleAPICalled', params: { type: 'error', args: [{ value: 'old' }] } },
+          { method: 'Page.frameNavigated', params: { frame: { id: 'F1' } } },
+        ];
+      }
+      if (calls === 2) {
+        return [{ method: 'Runtime.consoleAPICalled', params: { type: 'error', args: [{ value: 'new' }] } }];
+      }
+      return [];
+    },
+  };
+  const pump = createEventPump(page, { intervalMs: 50 });
+  pump.start();
+  await pump.flush();
+  assert.ok(calls >= 2, 'flush 应排在在途 drain 之后真正排空');
+  const texts = pump.snapshot('console').map((e) => e.params.args[0].value);
+  assert.deepEqual(texts, ['new'], '导航前的 console 应被清空');
+  assert.equal(pump.navSeq(), 1);
+  await pump.stop();
+});

@@ -1199,6 +1199,9 @@ async function waitForHealthy(page, step, ctx) {
   ];
   let last = null;
 
+  // 导航后先等一个完整泵周期，避免旧页事件与 frameNavigated 的到达顺序未稳定就判定
+  if (ctx?.pump?.settle) await ctx.pump.settle().catch(() => undefined);
+
   // console 捕获已在执行器启动时开启（必须早于导航）；这里只读取累积错误
   const captureConsole = step.captureConsole !== false;
 
@@ -1245,10 +1248,13 @@ async function waitForHealthy(page, step, ctx) {
       if (ctx?.pump) await ctx.pump.flush();
       const events = ctx?.pump ? ctx.pump.snapshot('console') : await page.events().catch(() => []);
       const epoch = ctx?.pageEpoch ?? 0;
+      const seq = ctx?.pump?.navSeq?.();
       const fresh = events
         .filter((e) => e.method === 'Runtime.consoleAPICalled' && e.params?.type === 'error')
         // 只认本页代际之后收到的事件（_receivedAt 由事件泵写入）
         .filter((e) => !e._receivedAt || e._receivedAt >= epoch)
+        // 且必须属于最近一次主帧导航之后的代际（旧页迟到事件带的是旧 _navSeq）
+        .filter((e) => seq === undefined || e._navSeq === undefined || e._navSeq === seq)
         .map((e) => (e.params?.args ?? []).map((a) => a.value ?? a.description ?? '').join(' '));
       if (ctx) ctx.consoleErrors.push(...fresh);
       const pool = ctx ? ctx.consoleErrors : fresh;

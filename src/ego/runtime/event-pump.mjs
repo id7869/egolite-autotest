@@ -33,32 +33,39 @@ export function createEventPump(page, options = {}) {
   const buffers = { console: [], network: [], screencast: [], trace: [], other: [] };
   let timer = null;
   let running = false;
-  let pumping = null;
+  // 串行队列：flush 不能因为「正在 drain」就直接返回，否则 resetConsoleErrors 形同虚设
+  let chain = Promise.resolve();
+  let navSeq = 0;
+  let lastNavAt = 0;
 
-  const drainOnce = async () => {
-    if (pumping) return; // 避免并发 drain
-    pumping = (async () => {
-      try {
-        const events = await page.events();
-        if (!Array.isArray(events) || events.length === 0) return;
-        const receivedAt = Date.now();
-        for (const event of events) {
-          const bucket = bucketOf(event.method);
-          const list = buffers[bucket];
-          // ego 的 console 事件不带 timestamp：用进入泵的时间做相对时间窗
-          list.push({ ...event, _receivedAt: receivedAt });
-          const cap = CAPS[bucket];
-          if (list.length > cap) list.splice(0, list.length - cap);
-        }
-      } catch {
-        // 页面关闭/切换时 drain 失败是正常的
-      }
-    })();
+  const doDrain = async () => {
     try {
-      await pumping;
-    } finally {
-      pumping = null;
+      const events = await page.events();
+      if (!Array.isArray(events) || events.length === 0) return;
+      const receivedAt = Date.now();
+      for (const event of events) {
+        // 主帧导航：CDP 事件按产生顺序到达，导航事件之前的 console 属于旧页，直接丢弃
+        if (event.method === 'Page.frameNavigated' && !event.params?.frame?.parentId) {
+          buffers.console.length = 0;
+          navSeq += 1;
+          lastNavAt = receivedAt;
+        }
+        const bucket = bucketOf(event.method);
+        const list = buffers[bucket];
+        // ego 的 console 事件不带 timestamp：用进入泵的时间做相对时间窗
+        list.push({ ...event, _receivedAt: receivedAt, _navSeq: navSeq });
+        const cap = CAPS[bucket];
+        if (list.length > cap) list.splice(0, list.length - cap);
+      }
+    } catch {
+      // 页面关闭/切换时 drain 失败是正常的
     }
+  };
+
+  /** flush = 排在所有在途 drain 之后，再执行一次真正的 page.events() */
+  const drainOnce = () => {
+    chain = chain.then(doDrain, doDrain);
+    return chain;
   };
 
   return {
@@ -78,6 +85,19 @@ export function createEventPump(page, options = {}) {
     },
     /** 强制立即 drain 一次（断言/证据前调用可拿到最新事件） */
     flush: drainOnce,
+    /** 等一个完整泵周期：导航后先让 frameNavigated/console 的顺序稳定 */
+    async settle() {
+      await drainOnce();
+      await new Promise((resolve) => setTimeout(resolve, intervalMs));
+      await drainOnce();
+    },
+    /** 当前主帧导航代际（每次 frameNavigated +1） */
+    navSeq() {
+      return navSeq;
+    },
+    lastNavAt() {
+      return lastNavAt;
+    },
     /** 读取某类事件副本 */
     snapshot(kind) {
       return [...(buffers[kind] ?? [])];
