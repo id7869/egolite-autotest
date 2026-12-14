@@ -49,7 +49,7 @@ lines.push('');
 lines.push('> `mockRoute` / `blockURLs` 使用页面内 fetch/XHR shim（+ Network 静态资源阻断），启用后**可以继续导航/await fetch**，不会挂死。');
 lines.push('> `waitForPopup` 建议「先 click 再等待」；`paste` 在剪贴板不可用时降级 `insertText` 并标记 degraded；`setPermission` 在 ego 0.6.4.33 不可用，会报 `CAPABILITY_UNAVAILABLE`。');
 lines.push('> 页面别名（`newPage` 的 `label`）会随会话持久化，跨批次 `switchPage` 仍可用；`visible:false` 等价于隐藏断言。');
-lines.push('> 点击默认效果探针只看 DOM/URL/目标状态（不看网络总量），可用 `effectWindowMs` 调整窗口；确实无效果时可写 `allowNoEffect:true`。');
+lines.push('> 点击默认效果探针只看 DOM/URL/目标状态/原生对话框/新页签（不看网络总量），可用 `effectWindowMs` 调整窗口；确实无效果时可写 `allowNoEffect:true`。');
 lines.push('> `screenshot` 支持 `timeoutMs`（默认 5s）；ego 窗口不可见时快速降级，且同一批次后续截图直接降级。CI 可用 `--no-evidence-screenshot` 关闭失败取证截图。');
 lines.push('');
 lines.push('## 断言');
@@ -110,6 +110,16 @@ lines.push('{ "verify": { "kind": "predicate", "expression": "() => window.ready
 lines.push('```');
 lines.push('');
 
-fs.mkdirSync(path.dirname(OUT), { recursive: true });
-fs.writeFileSync(OUT, lines.join('\n'), 'utf8');
-process.stdout.write(`已生成 ${OUT}\n`);
+const content = lines.join('\n');
+if (process.argv.includes('--check')) {
+  const current = fs.existsSync(OUT) ? fs.readFileSync(OUT, 'utf8') : '';
+  if (current !== content) {
+    process.stderr.write(`✖ ${OUT} 与生成器不一致，请运行 node scripts/gen-skill-reference.mjs\n`);
+    process.exit(1);
+  }
+  process.stdout.write(`✔ ${OUT} 与生成器一致\n`);
+} else {
+  fs.mkdirSync(path.dirname(OUT), { recursive: true });
+  fs.writeFileSync(OUT, content, 'utf8');
+  process.stdout.write(`已生成 ${OUT}\n`);
+}

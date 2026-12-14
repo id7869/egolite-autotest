@@ -436,3 +436,9 @@ test('事件泵：主帧导航清空旧 console，flush 不会在途直接返回
   assert.equal(pump.navSeq(), 1);
   await pump.stop();
 });
+
+test('错误分类：CAPABILITY_UNAVAILABLE 不再落 UNKNOWN', () => {
+  const r = classifyError(Object.assign(new Error('当前 ego 版本不支持 Browser.setPermission（CDP 面缺失）'), { code: 'CAPABILITY_UNAVAILABLE' }));
+  assert.equal(r.category, 'CAPABILITY_UNAVAILABLE');
+  assert.equal(r.retryable, false);
+});

@@ -37,6 +37,8 @@ ok = run('能力矩阵', process.execPath, ['src/cli.mjs', 'capabilities']) && o
 
 ok = run('skill 自检', process.execPath, ['skills/nl-ego-test/scripts/verify.mjs']) && ok;
 
+ok = run('step-ir 文档一致', process.execPath, ['scripts/gen-skill-reference.mjs', '--check']) && ok;
+
 if (withEgo) {
   // 动态端口：避免与本地/CI 其它任务抢 4183（门禁可重复性）
   const port = await new Promise((resolve, reject) => {

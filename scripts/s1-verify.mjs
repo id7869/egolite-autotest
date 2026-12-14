@@ -277,8 +277,8 @@ const script = `
       const data = await s.fn();
       const status = data?.verdict === 'FIELD_MISSING' ? 'system-defect' : data?.verdict === 'BLOCKED_NO_SAVED_ORDER' ? 'blocked' : 'passed';
       results.push({ id: s.id, name: s.name, status, durationMs: Date.now() - t0, data });
-      // 第 2 步（打开页面）是后续所有步骤的前置；未通过则级联阻塞
-      if (s.id === 2 && status !== 'passed') blockedBy = 2;
+      // 线性流程：任一步未通过（failed/system-defect/blocked）都级联阻塞后续步骤
+      if (status !== 'passed') blockedBy = s.id;
     } catch (error) {
       const code = error?.error_code || error?.code;
       // 前端模块/构建错误 = 系统缺陷，不是用例或框架失败
@@ -290,7 +290,7 @@ const script = `
         error: { code, message: String(error?.message || error) },
         knownDefect: isSystemDefect ? 'FRONTEND_MODULE_MISSING' : undefined,
       });
-      if (s.id === 2) blockedBy = 2;
+      blockedBy = s.id;
     }
   }
 

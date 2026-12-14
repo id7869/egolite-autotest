@@ -130,7 +130,8 @@ async function cmdRun(file, args) {
     process.stdout.write(`录制计划已写入：${target}\n`);
   }
   printJson(result);
-  if (result.data?.failed) process.exitCode = 1;
+  // 软断言失败默认也让 CLI 退出码为 1（与 suite/文档的严格语义一致）
+  if (result.data?.failed || result.data?.softFailed) process.exitCode = 1;
 }
 
 async function cmdServe(args) {

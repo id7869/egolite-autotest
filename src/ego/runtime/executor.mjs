@@ -518,17 +518,21 @@ async function executeStep(ctx, step, record) {
       record.cookie = await page.evaluate(() => document.cookie);
       return;
     }
-    case 'setCookie':
+    case 'setCookie': {
+      // 契约只要求 name/value：未给 domain/url 时按当前页面 URL 设置
+      const cookieUrl = step.url ?? (step.domain ? undefined : await safe(() => page.url()));
       await page.cdp('Network.setCookie', {
         name: step.name,
         value: step.value,
         ...(step.domain ? { domain: step.domain } : {}),
+        ...(cookieUrl ? { url: cookieUrl } : {}),
         ...(step.path ? { path: step.path } : {}),
         ...(step.httpOnly ? { httpOnly: true } : {}),
         ...(step.secure ? { secure: true } : {}),
         ...(step.sameSite ? { sameSite: step.sameSite } : {}),
       });
       return;
+    }
     case 'clearOrigin': {
       const origin = step.origin ?? new URL(await page.url()).origin;
       await page.cdp('Storage.clearDataForOrigin', {
@@ -787,8 +791,17 @@ async function interact(ctx, step, record, action) {
   // 避免点了没反应也一路 passed（P1-4）。allowNoEffect:true 可显式放宽。
   const probeEnabled = !step.verify && step.allowNoEffect !== true && ['click', 'rightclick', 'dblclick'].includes(action);
   const withProbe = async (selector, fn) => {
-    const probe = probeEnabled ? await beginEffectProbe(page, selector, step.effectWindowMs) : null;
-    await fn();
+    const probe = probeEnabled ? await beginEffectProbe(ctx, page, selector, step.effectWindowMs) : null;
+    try {
+      await fn();
+    } catch (error) {
+      // 原生对话框打开时 ego 的 evaluate/click 可能抛错：这是「点击已生效」，不是失败
+      if (dialogIsOpen(ctx) || /PageDialogOpened|dialog/i.test(String(error?.message ?? error))) {
+        record.dialogOpened = true;
+        return true;
+      }
+      throw error;
+    }
     if (!probeEnabled) return verifyEffect(page, step);
     return probeHasEffect(page, ctx, probe);
   };
@@ -905,8 +918,25 @@ async function performAction(page, selector, action, step) {
 }
 
 /** 效果校验：只有 step.verify 存在时才判定 */
-/** 点击前布设效果探针（DOM 变更 / URL / 目标状态） */
-async function beginEffectProbe(page, selector, windowMs) {
+/** 自 probeStartedAt 起是否出现过原生对话框（打开即视为点击生效） */
+function dialogOpenedSince(ctx, startedAt) {
+  const events = ctx.pump?.snapshot('dialog') ?? [];
+  return events.some((e) => e.method === 'Page.javascriptDialogOpening'
+    && (!startedAt || !e._receivedAt || e._receivedAt >= startedAt));
+}
+
+/** 当前是否仍有对话框未处理（最后一个 dialog 事件是 opening） */
+function dialogIsOpen(ctx) {
+  const events = ctx.pump?.snapshot('dialog') ?? [];
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    if (events[i].method === 'Page.javascriptDialogOpening') return true;
+    if (events[i].method === 'Page.javascriptDialogClosed') return false;
+  }
+  return false;
+}
+
+/** 点击前布设效果探针（DOM 变更 / URL / 目标状态 / 对话框 / 新页签） */
+async function beginEffectProbe(ctx, page, selector, windowMs) {
   const raw = String(selector ?? '').startsWith('loc=css:') ? String(selector).slice('loc=css:'.length) : String(selector ?? '');
   const url = page.url();
   const ok = await page.evaluate((sel) => {
@@ -937,17 +967,34 @@ async function beginEffectProbe(page, selector, windowMs) {
   // 先观察 300ms，把页面自身定时器/动画变更的节点记入基线，点击后只认「新节点」的变更
   await page.waitForTimeout(300);
   await page.evaluate(() => { if (window.__nlProbe) window.__nlProbe.phase = 'after'; return true; }).catch(() => false);
-  return { url, selector: raw, windowMs };
+  let pagesBefore = 0;
+  try { pagesBefore = (await ctx.task.pages()).length; } catch {}
+  return {
+    url,
+    selector: raw,
+    windowMs,
+    startedAt: Date.now(),
+    pagesBefore,
+    dialogsBefore: (ctx.pump?.snapshot('dialog') ?? []).length,
+  };
 }
 
 /** 效果判定：DOM 变更 / URL 变化 / 网络活动 / 目标状态变化；轮询窗口内任一发生即算生效 */
 async function probeHasEffect(page, ctx, probe) {
   if (!probe) return true;
-  // 只认「本次动作」的确定性信号：DOM 变更 / URL / 目标状态。
+  // 确定性信号：DOM 变更 / URL / 目标状态 / 原生对话框 / 新页签。
   // 不比较网络事件总数——浏览器扩展/后台请求会造成随机命中（flaky）。
   const deadline = Date.now() + (probe.windowMs ?? 1200);
   while (Date.now() < deadline) {
     await page.waitForTimeout(150);
+    // 1) 原生 confirm/alert/prompt：打开即生效；且此时不能再 evaluate（PageDialogOpenedError）
+    if (dialogOpenedSince(ctx, probe.startedAt)) return true;
+    // 2) target=_blank / window.open：页面数增加即生效
+    try {
+      const pagesNow = (await ctx.task.pages()).length;
+      if (pagesNow > (probe.pagesBefore ?? 0)) return true;
+    } catch {}
+    if (dialogIsOpen(ctx)) return true;
     const state = await page.evaluate((sel) => {
       const p = window.__nlProbe;
       if (!p) return null;
@@ -962,7 +1009,12 @@ async function probeHasEffect(page, ctx, probe) {
         startChecked: p.checked,
         connected: Boolean(el),
       };
-    }, String(probe.selector ?? '')).catch(() => null);
+    }, String(probe.selector ?? '')).catch((error) => {
+      // evaluate 被对话框/导航打断：按「可能生效」处理，避免误杀（真实无效点击仍会走升级）
+      if (/PageDialogOpened|dialog/i.test(String(error?.message ?? error))) return { dialogError: true };
+      return null;
+    });
+    if (state?.dialogError) return true;
     if (!state) {
       // 页面在导航：URL 变了就是生效
       if (page.url() !== probe.url) return true;
@@ -1661,6 +1713,9 @@ export function classifyError(error) {
   if (code === 'LOCATOR_NOT_FOUND' || /matched 0 elements|全部候选均未命中/.test(message)) return { ...base, category: 'LOCATOR_NOT_FOUND', retryable: false };
   if (code === 'LOCATOR_AMBIGUOUS' || /matched \d+ elements|多命中/.test(message)) return { ...base, category: 'LOCATOR_AMBIGUOUS', retryable: false };
   if (code === 'ACTION_NO_EFFECT') return { ...base, category: 'ACTION_NO_EFFECT', retryable: false };
+  if (code === 'CAPABILITY_UNAVAILABLE' || /wasn't found|not supported by this ego|CDP 面缺失/i.test(message)) {
+    return { ...base, category: 'CAPABILITY_UNAVAILABLE', retryable: false };
+  }
   // 前端模块/构建错误优先判定（比「页面未就绪」更精确，属系统缺陷）
   if (code === 'FRONTEND_MODULE_ERROR' || /Cannot find module|ChunkLoadError|Loading chunk|Failed to resolve module/.test(message)) {
     return { ...base, category: 'FRONTEND_MODULE_ERROR', systemDefect: true, retryable: false };

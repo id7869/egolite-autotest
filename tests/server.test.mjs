@@ -67,10 +67,12 @@ test('会话：创建 → 累积步骤 → 收尾', async () => {
   const s = mgr.create({ casePath: 'x.md' });
   assert.equal(s.status, 'created');
   assert.equal(s.steps.length, 0);
+  assert.equal(s.executed, false);
 
   const after1 = await mgr.addSteps(s.id, [{ id: 'a', action: 'goto', url: 'http://x' }]);
   assert.equal(after1.status, 'created');
   assert.equal(after1.steps.length, 1);
+  assert.equal(after1.executed, true, '已执行应可与未执行区分');
   assert.equal(after1.spaceId, 42);
 
   const after2 = await mgr.addSteps(s.id, [{ id: 'b', action: 'reload' }]);

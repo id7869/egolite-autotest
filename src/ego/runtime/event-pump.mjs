@@ -16,6 +16,7 @@ const CAPS = {
   network: 5000,
   screencast: 3000,
   trace: 5000,
+  dialog: 50,
   other: 2000,
 };
 
@@ -24,13 +25,14 @@ function bucketOf(method) {
   if (method === 'Runtime.consoleAPICalled') return 'console';
   if (method.startsWith('Network.')) return 'network';
   if (method === 'Page.screencastFrame') return 'screencast';
+  if (method === 'Page.javascriptDialogOpening' || method === 'Page.javascriptDialogClosed') return 'dialog';
   if (method.startsWith('Tracing.')) return 'trace';
   return 'other';
 }
 
 export function createEventPump(page, options = {}) {
   const intervalMs = options.intervalMs ?? 120;
-  const buffers = { console: [], network: [], screencast: [], trace: [], other: [] };
+  const buffers = { console: [], network: [], screencast: [], trace: [], dialog: [], other: [] };
   let timer = null;
   let running = false;
   // 串行队列：flush 不能因为「正在 drain」就直接返回，否则 resetConsoleErrors 形同虚设

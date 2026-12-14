@@ -18,7 +18,7 @@
 | **P2 增强** | **4/4 完成（P2-1 受环境限制时诚实降级）** |
 | **工程化** | ✅ CI 工作流 + 本地门禁脚本 |
 
-**验证基线**：单测 **109** 项全绿；通用回归 93 步（92 通过 + 1 预期软失败）；进阶套件 2/2（并发 2）；skill 自检 5/5；HTTP 服务真机端到端通过。
+**验证基线**：单测 **110** 项全绿；通用回归 103 步（102 通过 + 1 预期软失败）；进阶套件 2/2（并发 2）；skill 自检 5/5；HTTP 服务真机端到端通过。
 
 ---
 
@@ -69,7 +69,7 @@
 |---|---|---|---|
 | P1-1 | 数据集 files + table | ✅ | table 逐行；`{{附件:名}}`→绝对路径（越界/缺失报错）；单测 |
 | P1-2 | 跨系统多标签页 | ✅ | newPage/switchPage/closePage；真机验证 |
-| P1-3 | 错误分类 | ✅ | 14 类（含 `BUSINESS_RULE` / `FRONTEND_MODULE_ERROR` systemDefect） |
+| P1-3 | 错误分类 | ✅ | 15 类（含 `BUSINESS_RULE` / `CAPABILITY_UNAVAILABLE` / `FRONTEND_MODULE_ERROR` systemDefect） |
 | P1-4 | 重试分级（transient/permanent） | ✅ | `classifyError.retryable` + `isRetryable`；ego 的 `transient` 优先；实测 TIMEOUT 重试 2 次、LOCATOR_NOT_FOUND 不重试 |
 | P1-5 | 报告 UI（时间线 + 证据预览） | ✅ | HTML 报告内嵌失败截图/视觉差异图（data URI）；升级记录/降级/证据 JSON |
 | P1-6 | 用例集目录同步 | ✅ | `src/core/workspace.mjs`；CLI `workspace scan/apply`；HTTP 端点；幂等单测 |
@@ -115,7 +115,7 @@
 ## 7. 复现验证
 
 ```bash
-# 单测（109 项）
+# 单测（110 项）
 node --test "tests/*.test.mjs"
 
 # CI 门禁（不含 ego）
@@ -163,8 +163,8 @@ node skills/nl-ego-test/scripts/api.mjs cases
 修复后基线：
 
 ```
-node --test "tests/*.test.mjs"      → 109 passed
-node scripts/generic-regression.mjs → 93 步：92 通过 + 1 预期软失败，0 失败
+node --test "tests/*.test.mjs"      → 110 passed
+node scripts/generic-regression.mjs → 103 步：102 通过 + 1 预期软失败，0 失败
 node scripts/ci-check.mjs --with-ego → 全绿
 ```
 
@@ -178,8 +178,8 @@ pi 对 `87681f1` 做第二轮真机复评后，又修复了 2 条 P1 与 8 条 P
 修复后基线：
 
 ```
-node --test "tests/*.test.mjs"      → 109 passed
-node scripts/generic-regression.mjs → 93 步：92 通过 + 1 预期软失败，0 失败
+node --test "tests/*.test.mjs"      → 110 passed
+node scripts/generic-regression.mjs → 103 步：102 通过 + 1 预期软失败，0 失败
 node scripts/ci-check.mjs --with-ego → 全绿
 ```
 
@@ -193,8 +193,8 @@ pi 对 `6faa743` 做第三轮复评后，修复了 `since/withinMs` 空操作（
 修复后基线：
 
 ```
-node --test "tests/*.test.mjs"      → 109 passed
-node scripts/generic-regression.mjs → 93 步：92 通过 + 1 预期软失败，0 失败
+node --test "tests/*.test.mjs"      → 110 passed
+node scripts/generic-regression.mjs → 103 步：102 通过 + 1 预期软失败，0 失败
 node scripts/ci-check.mjs --with-ego → 全绿
 ```
 
@@ -208,8 +208,8 @@ node scripts/ci-check.mjs --with-ego → 全绿
 修复后基线：
 
 ```
-node --test "tests/*.test.mjs"      → 109 passed
-node scripts/generic-regression.mjs → 93 步：92 通过 + 1 预期软失败，0 失败
+node --test "tests/*.test.mjs"      → 110 passed
+node scripts/generic-regression.mjs → 103 步：102 通过 + 1 预期软失败，0 失败
 node scripts/ci-check.mjs --with-ego → 全绿
 ```
 
@@ -223,7 +223,22 @@ node scripts/ci-check.mjs --with-ego → 全绿
 修复后基线：
 
 ```
-node --test "tests/*.test.mjs"      → 109 passed
-node scripts/generic-regression.mjs → 93 步：92 通过 + 1 预期软失败，0 失败（×3 稳定）
+node --test "tests/*.test.mjs"      → 110 passed
+node scripts/generic-regression.mjs → 103 步：102 通过 + 1 预期软失败，0 失败（×3 稳定）
+node scripts/ci-check.mjs --with-ego → 全绿
+```
+
+---
+
+## 14. Codex 复测报告修复（2026-12-14）
+
+修复默认点击效果探针在原生对话框与 `_blank` 新页签下的两个高风险回归，并处理 `setCookie` 默认 URL、`CAPABILITY_UNAVAILABLE` 分类、CLI 软失败退出码、会话 `executed` 标记、生成器 `--check`、S1 级联阻塞。详见
+[`docs/REVIEW-FIXES-2026-12-14-R6.md`](REVIEW-FIXES-2026-12-14-R6.md)。
+
+修复后基线：
+
+```
+node --test "tests/*.test.mjs"      → 110 passed
+node scripts/generic-regression.mjs → 103 步：102 通过 + 1 预期软失败，0 失败
 node scripts/ci-check.mjs --with-ego → 全绿
 ```

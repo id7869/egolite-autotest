@@ -10,9 +10,9 @@
 | S0-1 用例解析（真实 `资信开户.md`） | ✅ | `node src/cli.mjs plan <case.md>` → 15 步 + 2 预期 |
 | S0-2 资产层级（公共级/用例级、同名覆盖） | ✅ | `node src/cli.mjs assets <case.md>`；单测覆盖 |
 | S0-3 业务语义（参数化 + 展开） | ✅ | 单测全绿 |
-| S0-4 通用执行器（80 动作 / 30 断言） | ✅ | `node scripts/generic-regression.mjs` → 93 步（92 通过 + 1 预期软失败） |
+| S0-4 通用执行器（80 动作 / 30 断言） | ✅ | `node scripts/generic-regression.mjs` → 103 步（102 通过 + 1 预期软失败） |
 | S0-5 交互升级（DOM→鼠标→祖先→键盘） | ✅ | vxe radio 实测 R0 失败、R1 成功 |
-| S0-6 失败取证与错误分类（14 类） | ✅ | 失败步骤自动带 snapshot/元素清单/console/network |
+| S0-6 失败取证与错误分类（15 类） | ✅ | 失败步骤自动带 snapshot/元素清单/console/network |
 | S0-7 优雅降级 | ✅ | 截图不可用 → 快照 + `degraded` 标记 |
 | S0-8 数据驱动 + 套件 + 钩子 + 重试 | ✅ | `node src/cli.mjs suite tests/fixtures/suite.json` → 3 测试 / 5 行 |
 | S0-9 报告（控制台/JSON/HTML） | ✅ | `--html` / `--json` 产出报告 |
@@ -75,7 +75,7 @@ egolite-autotest/
    ├─ parser.test.mjs                   # 解析单测
    ├─ mechanism.test.mjs                # 数据集/套件/重试/报告单测
    └─ fixtures/
-      ├─ generic-plan.json              # 93 步通用能力计划
+      ├─ generic-plan.json              # 103 步通用能力计划
       ├─ suite.json                     # 3 测试套件（含数据驱动）
       └─ site/                          # 本地验证站点 + data/customers.csv
 ```
@@ -90,7 +90,7 @@ node src/cli.mjs capabilities
 node src/cli.mjs serve --port 8788 --root <用例工作区>
 node skills/nl-ego-test/scripts/api.mjs health
 
-# 2) 通用能力回归（起本地站点，跑 93 步）
+# 2) 通用能力回归（起本地站点，跑 103 步）
 node scripts/generic-regression.mjs
 
 # 3) 套件回归（3 测试 / 5 行，含数据驱动；产出报告）
@@ -99,7 +99,7 @@ node src/cli.mjs suite tests/fixtures/suite.json --html report.html --json repor
 # 3b) 进阶能力（iframe / 软断言）+ 并行
 node src/cli.mjs suite tests/fixtures/suite-advanced.json --concurrency 2
 
-# 4) 单测（109 项）
+# 4) 单测（110 项）
 node --test "tests/*.test.mjs"
 
 # 4b) CI 门禁（本地）
@@ -201,7 +201,7 @@ skills/nl-ego-test/
 ├─ SKILL.md                       # 工作流 + 硬边界
 ├─ references/
 │  ├─ step-ir.md                  # 动作/断言/定位（由脚本从契约生成）
-│  ├─ error-categories.md         # 14 类错误与修复
+│  ├─ error-categories.md         # 15 类错误与修复
 │  ├─ ego-pitfalls.md             # 11 个协议坑
 │  ├─ human-handoff.md            # 人机接管规范
 │  └─ evidence.md                 # 证据解读

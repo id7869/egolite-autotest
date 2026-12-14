@@ -908,6 +908,84 @@
       "action": "waitForHealthy",
       "timeoutMs": 5000,
       "intent": "waitForHealthy 不得被上一页错误污染"
+    },
+    {
+      "id": "s89",
+      "action": "click",
+      "target": {
+        "by": "css",
+        "selector": "#alertBtn"
+      },
+      "intent": "点击触发原生 confirm（默认效果探针）"
+    },
+    {
+      "id": "s90",
+      "action": "acceptDialog",
+      "intent": "接受原生对话框"
+    },
+    {
+      "id": "s91",
+      "action": "assert",
+      "target": {
+        "by": "css",
+        "selector": "#dialogState"
+      },
+      "assert": {
+        "kind": "text",
+        "expected": "已确认"
+      },
+      "intent": "对话框结果"
+    },
+    {
+      "id": "s92",
+      "action": "click",
+      "target": {
+        "by": "css",
+        "selector": "#newPageLink"
+      },
+      "intent": "点击 target=_blank 链接（默认效果探针）"
+    },
+    {
+      "id": "s93",
+      "action": "waitForPopup",
+      "timeoutMs": 5000,
+      "intent": "接管新页签"
+    },
+    {
+      "id": "s94",
+      "action": "assert",
+      "assert": {
+        "kind": "title",
+        "expected": "子页面"
+      },
+      "intent": "新页签标题"
+    },
+    {
+      "id": "s95",
+      "action": "closePage",
+      "intent": "关闭新页签"
+    },
+    {
+      "id": "s96",
+      "action": "setCookie",
+      "name": "nl_probe",
+      "value": "1",
+      "intent": "setCookie 不传 domain/url（按当前页 URL）"
+    },
+    {
+      "id": "s97",
+      "action": "getCookie",
+      "intent": "读取 cookie"
+    },
+    {
+      "id": "s98",
+      "action": "assert",
+      "assert": {
+        "kind": "predicate",
+        "expression": "() => document.cookie.includes('nl_probe=1')",
+        "expected": true
+      },
+      "intent": "cookie 已写入（predicate）"
     }
   ]
 }

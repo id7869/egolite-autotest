@@ -189,6 +189,8 @@ export class SessionManager {
         : st)),
       runs: session.runs,
       pageAliases: session.pageAliases,
+      // created 与「已执行但未收尾」区分（status 语义保持不变，兼容旧客户端）
+      executed: session.steps.length > 0,
     };
   }
 

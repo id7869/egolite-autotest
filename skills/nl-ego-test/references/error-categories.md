@@ -1,6 +1,6 @@
 # 错误分类与修复建议
 
-框架把失败归为 14 类（`error.category`），每类有明确的修复方向。
+框架把失败归为 15 类（`error.category`），每类有明确的修复方向。
 
 | 分类 | 判定依据 | 含义 | 修复方向 |
 |---|---|---|---|
@@ -13,6 +13,7 @@
 | `NETWORK` | `net::ERR_*` / ECONN / 5xx | 网络或后端异常 | 查环境/代理/后端；必要时 `mockRoute` 打桩 |
 | `AUTH` | 跳登录页 / 401 / 403 | 登录态失效 | 重新登录或刷新 storageState |
 | `BUSINESS_RULE` | 业务提示（不允许/失败/请填写…） | 业务规则拦截 | 换数据，或确认这是预期规则 |
+| `CAPABILITY_UNAVAILABLE` | CDP/官方 API 缺失 | 当前 ego 版本不具备该能力 | 跳过该步、升级 ego，或改用替代动作 |
 | `FRONTEND_MODULE_ERROR` | `Cannot find module` / `ChunkLoadError` / `Failed to resolve module` | **系统缺陷**：前端构建缺模块 | 不是用例问题，报给开发；框架自动标 `systemDefect: true` |
 | `PAGE_UNHEALTHY` | 渲染错误 / 页面未就绪 | SPA/微前端加载时序 | 用 `reloadUntilHealthy` 重载；仍失败则确认系统是否故障 |
 | `HUMAN_CONTROL` | `EGO_TASK_SPACE_USER_IN_CONTROL` | 控制权在用户 | 等用户完成，再 `takeOverTaskSpace` 恢复 |

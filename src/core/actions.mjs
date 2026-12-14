@@ -106,7 +106,7 @@ export const ACTIONS = {
 
   // ---------------------------------------------------------------- 存储
   getCookie: { group: 'storage', ego: 'evaluate(document.cookie)', requires: [] },
-  setCookie: { group: 'storage', ego: 'CDP Network.setCookie', requires: ['name', 'value'], optional: ['domain', 'path', 'httpOnly', 'secure', 'sameSite'] },
+  setCookie: { group: 'storage', ego: 'CDP Network.setCookie', requires: ['name', 'value'], optional: ['domain', 'url', 'path', 'httpOnly', 'secure', 'sameSite'] },
   clearOrigin: { group: 'storage', ego: 'CDP Storage.clearDataForOrigin', requires: [], optional: ['origin', 'storageTypes'] },
   getLocalStorage: { group: 'storage', ego: 'CDP DOMStorage.getDOMStorageItems', requires: [], optional: ['key'] },
   setLocalStorage: { group: 'storage', ego: 'CDP DOMStorage.setDOMStorageItem', requires: ['key', 'value'] },
