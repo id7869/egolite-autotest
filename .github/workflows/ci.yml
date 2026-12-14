@@ -18,16 +18,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Unit tests
-        run: node --test "tests/*.test.mjs"
-      - name: Plan / validate fixtures
-        shell: bash
-        run: |
-          node src/cli.mjs plan "tests/fixtures/suite/业务中台/资信中心/资信开户/测试用例/demo.md" --json > plan.json
-          node src/cli.mjs validate tests/fixtures/generic-plan.json
-          node src/cli.mjs capabilities > caps.json
-      - name: Skill self-check
-        run: node skills/nl-ego-test/scripts/verify.mjs
+      - name: Gate (unit + contracts + fixtures + docs consistency)
+        # 与本地 `node scripts/ci-check.mjs` 完全一致：单测 / 能力矩阵 / 用例解析 /
+        # 计划校验 / skill 自检 / step-ir 文档一致性（跨 Ubuntu 与 Windows 验证）
+        run: node scripts/ci-check.mjs
 
   ego:
     name: ego regression (self-hosted, optional)

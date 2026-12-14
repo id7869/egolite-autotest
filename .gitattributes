@@ -1,0 +1,16 @@
+# 所有文本文件统一以 LF 检出。
+# 避免 Windows 默认 core.autocrlf=true 的干净克隆把文本转成 CRLF，
+# 导致生成式文档（skills/nl-ego-test/references/step-ir.md）的一致性检查误报。
+* text=auto eol=lf
+
+# 明确的二进制文件（不做换行转换）
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.woff binary
+*.woff2 binary
+*.zip binary
+*.mp4 binary

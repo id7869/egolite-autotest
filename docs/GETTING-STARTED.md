@@ -47,8 +47,8 @@ egolite-autotest/
 ├─ src/
 │  ├─ cli.mjs                           # parse/assets/plan/validate/run/suite/capabilities
 │  ├─ core/                             # 框架契约（与前端无关）
-│  │  ├─ actions.mjs                    # 75 个动作定义
-│  │  ├─ assertions.mjs                 # 29 个断言定义 + 比较器
+│  │  ├─ actions.mjs                    # 80 个动作定义
+│  │  ├─ assertions.mjs                 # 30 个断言定义 + 比较器
 │  │  ├─ step-ir.mjs                    # StepIR 校验
 │  │  ├─ dataset.mjs                    # CSV/JSON 数据集 + 变量替换
 │  │  ├─ runner.mjs                     # 套件/钩子/重试/数据驱动编排
@@ -90,7 +90,7 @@ node src/cli.mjs capabilities
 node src/cli.mjs serve --port 8788 --root <用例工作区>
 node skills/nl-ego-test/scripts/api.mjs health
 
-# 2) 通用能力回归（起本地站点，跑 103 步）
+# 2) 通用能力回归（自带本地站点，随机端口；无需 Python）
 node scripts/generic-regression.mjs
 
 # 3) 套件回归（3 测试 / 5 行，含数据驱动；产出报告）
@@ -99,10 +99,10 @@ node src/cli.mjs suite tests/fixtures/suite.json --html report.html --json repor
 # 3b) 进阶能力（iframe / 软断言）+ 并行
 node src/cli.mjs suite tests/fixtures/suite-advanced.json --concurrency 2
 
-# 4) 单测（110 项）
+# 4) 单测（117 项）
 node --test "tests/*.test.mjs"
 
-# 4b) CI 门禁（本地）
+# 4b) CI 门禁（本地，与 GitHub Actions 完全一致）
 node scripts/ci-check.mjs            # 不含 ego
 node scripts/ci-check.mjs --with-ego # 含真机回归
 
@@ -148,8 +148,8 @@ node scripts/s1-credit-open.mjs
   assert:{ kind:'text', expected:'审批通过' } }
 ```
 
-**动作**：75 个，见 `docs/CAPABILITY-MODEL.md` §2
-**断言**：29 个，见 §3
+**动作**：80 个，见 `docs/CAPABILITY-MODEL.md` §2
+**断言**：30 个，见 §3
 **定位族**：12 个，见 §4
 
 **交互升级**（框架自动，无需配置）：
@@ -160,7 +160,7 @@ R0 DOM 动作 → R1 真实鼠标事件 → R2 可交互祖先 → R3 键盘
 
 当 `verify` 未通过时逐级升级，结果里记录 `escalation`。
 
-**错误分类**：11 类，失败结果含 `error.category`，便于诊断。
+**错误分类**：15 类，失败结果含 `error.category`，便于诊断。
 **失败取证**：自动带 `snapshot` + `interactive`（可交互元素清单）+ `console` + `network`。
 **优雅降级**：环境能力不可用时降级并标 `degraded`（如 ego 窗口未显示时截图 → 快照）。
 

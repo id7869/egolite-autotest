@@ -32,10 +32,13 @@ node src/cli.mjs run plan.json --evidence runs/demo/evidence --trace
 node src/cli.mjs suite tests/fixtures/suite.json --html report.html --json report.json
 node src/cli.mjs suite tests/fixtures/suite-advanced.json --concurrency 2
 
-# 6) 单测与门禁
+# 6) 单测与门禁（与 GitHub Actions 执行同一脚本）
 node --test "tests/*.test.mjs"
 node scripts/ci-check.mjs --with-ego
 ```
+
+> 跨环境：文本文件统一 LF 检出（`.gitattributes`）；夹具站点由框架内置 Node 服务提供，不依赖 Python。
+> Windows 默认 `core.autocrlf=true` 的干净克隆可直接跑通 `node scripts/ci-check.mjs`。
 
 ## 架构
 
@@ -58,7 +61,7 @@ src/
 └─ ego/        执行器（spawn CLI / 运行时执行 / 事件泵 / 定位 / 断言）
 skills/nl-ego-test/   Agent skill（HTTP API 驱动）
 scripts/              回归、验证与 CI 门禁
-tests/                单测（110 项）与夹具
+tests/                单测（117 项）与夹具
 docs/                 方案、能力模型、实现审计、验证记录
 ```
 

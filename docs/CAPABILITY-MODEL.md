@@ -7,7 +7,7 @@
 **当前实现（`node src/cli.mjs capabilities`）**：动作 **80** 个 / 断言 **30** 个 / 定位族 **12** 个 / 12 个动作分组。
 **通用回归**：`node scripts/generic-regression.mjs` → 103 步（102 通过 + 1 项预期软失败）。
 **套件回归**：`node src/cli.mjs suite tests/fixtures/suite.json` → 3 测试 / 5 行（含数据驱动）全过。
-**单测**：110 项。
+**单测**：117 项。
 
 ---
 
@@ -31,7 +31,7 @@
 
 ---
 
-## 2. 动作词表（75 个）
+## 2. 动作词表（80 个）
 
 > 「ego 承载」列写的是官方原生 API 或 CDP 命令，**没有任何私有补丁**。
 > ✅ = 已实现并有回归覆盖；🟡 = 已实现，待补更多场景测试。
@@ -78,7 +78,7 @@
 
 `newPage` / `switchPage` / `closePage` / `screenshot` / `snapshot` / `pdf` / `mhtml` ✅
 
-### 2.6 等待（10）
+### 2.6 等待（9）
 
 `waitForSelector` / `waitForFunction` / `waitForLoadState` / `waitForTimeout` / `waitForURL` / `waitForResponse` / `waitForRequest` / `waitForDownload` / `waitForPopup` ✅
 
@@ -86,9 +86,9 @@
 
 `acceptDialog` / `dismissDialog` / `uploadFileChooser` ✅
 
-### 2.8 网络（3）
+### 2.8 网络（4）
 
-`mockRoute`（CDP `Fetch.*`）/ `blockURLs`（`Network.setBlockedURLs`）/ `recordNetwork`（`page.events()` → HAR 子集）✅
+`mockRoute`（CDP `Fetch.*`）/ `unmockRoute` / `blockURLs`（`Network.setBlockedURLs`）/ `recordNetwork`（`page.events()` → HAR 子集）✅
 
 ### 2.9 存储（7）
 
@@ -99,9 +99,10 @@
 
 `setViewport` / `setTimezone` / `setLocale` / `setUserAgent` / `setGeolocation` / `setMedia` / `setOffline` / `setPermission` / `setClock` / `addInitScript` ✅
 
-### 2.11 代码与人机（4）
+### 2.11 代码与人机（3）
 
-`evaluate` / `handoff` / `waitForControl` / `assert`（断言统一入口）✅
+`evaluate` / `handoff` / `waitForControl` ✅
+> `assert` 是特殊动作（统一断言入口），不计入动作词表，见 §3。
 
 ### 2.12 稳健性（4）
 
@@ -116,7 +117,7 @@
 
 ---
 
-## 3. 断言词表（29 个）
+## 3. 断言词表（30 个）
 
 > 全部按 Web-First 语义：轮询直到满足或超时；失败信息含 expected/actual。
 
@@ -155,9 +156,9 @@
 
 `noBusinessError`（自动识别「不允许/失败/错误/异常/不能…」类提示）/ `businessMessage`
 
-### 3.6 自定义（1）
+### 3.6 自定义与视觉（2）
 
-`predicate`（页面内表达式返回真值）
+`predicate`（页面内表达式返回真值）/ `visual`（基线截图比对，需 `name`）
 
 ---
 

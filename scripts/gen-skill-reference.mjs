@@ -2,7 +2,9 @@
 /**
  * 生成 skill 的 StepIR 参考文档（从框架契约自动派生，避免文档漂移）。
  *
- * 用法：node scripts/gen-skill-reference.mjs
+ * 用法：node scripts/gen-skill-reference.mjs [--check]
+ * - 默认生成文档；`--check` 只校验不一致（exit 1），不写文件。
+ * - `NL_STEP_IR_FILE` 可覆盖输出路径（测试用）。
  */
 
 import fs from 'node:fs';
@@ -12,7 +14,9 @@ import { ACTIONS, ACTION_GROUPS } from '../src/core/actions.mjs';
 import { ASSERTIONS, ASSERTION_GROUPS } from '../src/core/assertions.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const OUT = path.resolve(HERE, '..', 'skills', 'nl-ego-test', 'references', 'step-ir.md');
+const OUT = path.resolve(
+  process.env.NL_STEP_IR_FILE ?? path.join(HERE, '..', 'skills', 'nl-ego-test', 'references', 'step-ir.md'),
+);
 
 const lines = [];
 lines.push('# StepIR 参考');
@@ -111,9 +115,15 @@ lines.push('```');
 lines.push('');
 
 const content = lines.join('\n');
+
+/** 统一换行为 LF：`.gitattributes` 生效前的旧克隆、编辑器保存的 CRLF 都不应误报不一致 */
+function normalizeEol(text) {
+  return text.replace(/\r\n?/g, '\n');
+}
+
 if (process.argv.includes('--check')) {
   const current = fs.existsSync(OUT) ? fs.readFileSync(OUT, 'utf8') : '';
-  if (current !== content) {
+  if (normalizeEol(current) !== normalizeEol(content)) {
     process.stderr.write(`✖ ${OUT} 与生成器不一致，请运行 node scripts/gen-skill-reference.mjs\n`);
     process.exit(1);
   }

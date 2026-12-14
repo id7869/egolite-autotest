@@ -8,25 +8,22 @@
  * 运行：node scripts/generic-regression.mjs
  */
 
-import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { executeSteps } from '../src/ego/execute.mjs';
+import { startFixtureSite } from './lib/fixture-site.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
 const SITE = path.join(ROOT, 'tests', 'fixtures', 'site');
 const PLAN = path.join(ROOT, 'tests', 'fixtures', 'generic-plan.json');
-const PORT = Number(process.env.NL_TEST_PORT ?? 4183);
+// 未指定端口时用系统分配的空闲端口，避免与本地/CI 其它任务抢 4183
+const REQUESTED_PORT = process.env.NL_TEST_PORT ? Number(process.env.NL_TEST_PORT) : 0;
 
-function startServer() {
-  const child = spawn('python', ['-m', 'http.server', String(PORT), '--bind', '127.0.0.1'], {
-    cwd: SITE,
-    stdio: 'ignore',
-    shell: false,
-  });
-  return child;
+async function startServer(port) {
+  // 零依赖静态站点（替代 python -m http.server，跨平台不依赖 Python）
+  return startFixtureSite({ root: SITE, port });
 }
 
 async function waitForServer(url, timeoutMs = 10000) {
@@ -47,12 +44,23 @@ async function waitForServer(url, timeoutMs = 10000) {
 async function isUp(url) {
   try { const res = await fetch(url); return res.ok; } catch { return false; }
 }
+
 let server = null;
-if (!(await isUp(`http://127.0.0.1:${PORT}/app.html`))) {
-  server = startServer();
+let siteBase = REQUESTED_PORT ? `http://127.0.0.1:${REQUESTED_PORT}` : null;
+if (siteBase && (await isUp(`${siteBase}/app.html`))) {
+  // 复用上层已启动的站点
+} else {
+  try {
+    server = await startServer(REQUESTED_PORT);
+  } catch {
+    // 指定端口已被占用（如父进程站点暂不可达）时退回系统分配端口
+    server = await startServer(0);
+  }
+  siteBase = server.url;
 }
+const PORT = new URL(siteBase).port;
 try {
-  await waitForServer(`http://127.0.0.1:${PORT}/app.html`);
+  await waitForServer(`${siteBase}/app.html`);
   const plan = JSON.parse(fs.readFileSync(PLAN, 'utf8'));
   // 把计划里的端口替换为实际端口；附加缓存穿透参数（浏览器可能缓存旧 HTML）
   const stamp = Date.now().toString(36);
@@ -83,5 +91,5 @@ try {
   }
   if (failed.length > 0) process.exitCode = 1;
 } finally {
-  if (server) server.kill();
+  if (server) await server.close();
 }
