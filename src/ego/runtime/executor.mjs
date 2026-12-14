@@ -40,9 +40,9 @@ export async function run(input) {
     evidence: [],
     consoleErrors: [],
     consoleCapture: false,
-    pageAliases: new Map(),
-    fetchRules: [],
-    fetchTimer: null,
+    // 跨批次：input.pageAliases 是 {alias: ego label}；本进程内可直接存 Page 对象
+    pageAliases: new Map(Object.entries(input.pageAliases ?? {})),
+    mockRules: [],
   };
 
   // 尽早开启 console 捕获（ego 默认隐藏 console）：必须在导航前开启，
@@ -147,6 +147,10 @@ export async function run(input) {
     // 软断言失败：不中断执行，但会让用例判为失败（可配置 strictSoft=false 放宽）
     softFailures,
     softFailed: softFailures.length > 0,
+    // 别名 → ego 真实 label（跨进程/跨批次可恢复）
+    pageAliases: Object.fromEntries(
+      [...ctx.pageAliases.entries()].map(([alias, target]) => [alias, typeof target === 'string' ? target : target.label]),
+    ),
   };
 
   try { await pump.stop(); } catch {}
@@ -310,7 +314,10 @@ async function executeStep(ctx, step, record) {
     case 'switchPage': {
       const all = await ctx.task.pages();
       const alias = ctx.pageAliases.get(step.label);
-      const hit = alias ?? all.find((p) => p.label === step.label);
+      // 本批次内 alias 是 Page；跨批次恢复后 alias 是 label 字符串
+      const hit = typeof alias === 'string'
+        ? all.find((p) => p.label === alias)
+        : alias ?? all.find((p) => p.label === step.label);
       if (!hit) throw new Error(`标签页不存在：${step.label}`);
       ctx.setPage(hit);
       ctx.rebindPump?.(hit);
@@ -463,26 +470,28 @@ async function executeStep(ctx, step, record) {
 
     // ---------------------------------------------------------------- 网络
     case 'mockRoute': {
-      await ensureFetch(ctx, page);
-      ctx.fetchRules.push({
+      ctx.mockRules.push({
         pattern: step.pattern,
         status: step.status ?? 200,
         body: step.body ?? '',
         headers: step.headers ?? {},
       });
+      await applyMockRules(page, ctx.mockRules);
       record.mockEnabled = true;
       return;
     }
     case 'blockURLs': {
-      await ensureFetch(ctx, page);
-      for (const pattern of step.patterns ?? []) ctx.fetchRules.push({ pattern, abort: true });
+      for (const pattern of step.patterns ?? []) ctx.mockRules.push({ pattern, abort: true });
+      // 双保险：Network 域负责静态资源，页面内 shim 负责 fetch/XHR（且不阻塞导航）
+      await page.cdp('Network.setBlockedURLs', { urls: step.patterns }).catch(() => undefined);
+      await applyMockRules(page, ctx.mockRules);
       record.blocked = step.patterns;
       return;
     }
     case 'unmockRoute': {
-      ctx.fetchRules = [];
-      if (ctx.fetchTimer) { clearInterval(ctx.fetchTimer); ctx.fetchTimer = null; }
-      await page.cdp('Fetch.disable', {}).catch(() => undefined);
+      ctx.mockRules = [];
+      await applyMockRules(page, ctx.mockRules);
+      await page.cdp('Network.setBlockedURLs', { urls: [] }).catch(() => undefined);
       record.mockEnabled = false;
       return;
     }
@@ -772,7 +781,7 @@ async function interact(ctx, step, record, action) {
   // 避免点了没反应也一路 passed（P1-4）。allowNoEffect:true 可显式放宽。
   const probeEnabled = !step.verify && step.allowNoEffect !== true && ['click', 'rightclick', 'dblclick'].includes(action);
   const withProbe = async (selector, fn) => {
-    const probe = probeEnabled ? await beginEffectProbe(page, selector) : null;
+    const probe = probeEnabled ? await beginEffectProbe(page, selector, step.effectWindowMs) : null;
     await fn();
     if (!probeEnabled) return verifyEffect(page, step);
     return probeHasEffect(page, ctx, probe);
@@ -891,7 +900,7 @@ async function performAction(page, selector, action, step) {
 
 /** 效果校验：只有 step.verify 存在时才判定 */
 /** 点击前布设效果探针（DOM 变更 / URL / 目标状态） */
-async function beginEffectProbe(page, selector) {
+async function beginEffectProbe(page, selector, windowMs) {
   const raw = String(selector ?? '').startsWith('loc=css:') ? String(selector).slice('loc=css:'.length) : String(selector ?? '');
   const url = page.url();
   const ok = await page.evaluate((sel) => {
@@ -910,23 +919,17 @@ async function beginEffectProbe(page, selector) {
     window.__nlProbe.obs = obs;
     return true;
   }, raw).catch(() => false);
-  return ok ? { url, selector: raw } : null;
+  return ok ? { url, selector: raw, windowMs } : null;
 }
 
 /** 效果判定：DOM 变更 / URL 变化 / 网络活动 / 目标状态变化；轮询窗口内任一发生即算生效 */
 async function probeHasEffect(page, ctx, probe) {
   if (!probe) return true;
-  // 先排空缓冲再取基线，避免把点击前的历史网络事件算成本次效果
-  if (ctx.pump) await ctx.pump.flush().catch(() => undefined);
-  const netBefore = ctx.pump?.snapshot('network').length ?? 0;
-  const deadline = Date.now() + 1200;
-  let sawNetwork = false;
+  // 只认「本次动作」的确定性信号：DOM 变更 / URL / 目标状态。
+  // 不比较网络事件总数——浏览器扩展/后台请求会造成随机命中（flaky）。
+  const deadline = Date.now() + (probe.windowMs ?? 1200);
   while (Date.now() < deadline) {
     await page.waitForTimeout(150);
-    if (ctx.pump) {
-      await ctx.pump.flush().catch(() => undefined);
-      if ((ctx.pump.snapshot('network').length ?? 0) > netBefore) { sawNetwork = true; break; }
-    }
     const state = await page.evaluate((sel) => {
       const p = window.__nlProbe;
       if (!p) return null;
@@ -952,7 +955,7 @@ async function probeHasEffect(page, ctx, probe) {
     if (state.startChecked !== null && state.checked !== state.startChecked) return true;
     if (state.connected === false) return true;
   }
-  return sawNetwork;
+  return false;
 }
 
 async function verifyEffect(page, step) {
@@ -1407,7 +1410,16 @@ async function checkAction(ctx, step, record, desired) {
   const page = ctx.getPage();
   const css = await resolveCss(page, step.target);
   const read = () => page.evaluate((raw) => {
-    const el = document.querySelector(raw);
+    const docs = [];
+    const walk = (doc, depth) => {
+      if (!doc || depth > 4 || docs.includes(doc)) return;
+      docs.push(doc);
+      for (const f of doc.querySelectorAll('iframe, frame')) {
+        try { if (f.contentDocument) walk(f.contentDocument, depth + 1); } catch (e) {}
+      }
+    };
+    walk(document, 0);
+    const el = docs.map((d) => { try { return d.querySelector(raw); } catch (e) { return null; } }).find(Boolean);
     if (!el) return null;
     if (el.type === 'checkbox' || el.type === 'radio') return Boolean(el.checked);
     const aria = el.getAttribute('aria-checked');
@@ -1425,7 +1437,16 @@ async function checkAction(ctx, step, record, desired) {
   } catch {
     // 隐藏 input：点它的 label / 可交互祖先
     await page.evaluate((raw) => {
-      const el = document.querySelector(raw);
+      const docs = [];
+      const walk = (doc, depth) => {
+        if (!doc || depth > 4 || docs.includes(doc)) return;
+        docs.push(doc);
+        for (const f of doc.querySelectorAll('iframe, frame')) {
+          try { if (f.contentDocument) walk(f.contentDocument, depth + 1); } catch (e) {}
+        }
+      };
+      walk(document, 0);
+      const el = docs.map((d) => { try { return d.querySelector(raw); } catch (e) { return null; } }).find(Boolean);
       const hit = el?.closest('label') ?? el?.parentElement;
       if (hit) hit.click();
     }, css);
@@ -1439,58 +1460,81 @@ async function checkAction(ctx, step, record, desired) {
   }
 }
 
-/** 开启 Fetch 拦截并启动规则循环（mock / block 共用） */
-async function ensureFetch(ctx, page) {
-  if (ctx.fetchTimer) return;
-  ctx.fetchPage = page;
-  await page.cdp('Fetch.enable', {
-    patterns: [{ urlPattern: '*', requestStage: 'Request' }],
-  });
-  ctx.fetchTimer = setInterval(() => { void drainFetch(ctx); }, 60);
-  if (typeof ctx.fetchTimer.unref === 'function') ctx.fetchTimer.unref();
-}
-
-/** 简易 glob → 正则（只支持 * 与 ?） */
-function globToRegExp(pattern) {
-  const escaped = String(pattern).replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.');
-  return new RegExp(`^${escaped}$`);
-}
-
-/** 消费 Fetch.requestPaused：命中规则则 fulfill/abort，否则放行 */
-async function drainFetch(ctx) {
-  const pump = ctx.pump;
-  const page = ctx.fetchPage ?? ctx.getPage();
-  if (!pump) return;
-  await pump.flush().catch(() => undefined);
-  const events = pump.snapshot('other').filter((e) => e.method === 'Fetch.requestPaused');
-  if (events.length === 0) return;
-  pump.clear('other');
-  for (const event of events) {
-    const requestId = event.params?.requestId;
-    const url = event.params?.request?.url ?? '';
-    if (!requestId) continue;
-    const rule = ctx.fetchRules.find((r) => {
-      try { return globToRegExp(r.pattern).test(url); } catch { return url.includes(String(r.pattern)); }
+/**
+ * 页面内 mock/block：覆盖 fetch 与 XMLHttpRequest。
+ *
+ * 为什么不用 CDP Fetch：`Fetch.enable` 会暂停所有请求，而 goto/evaluate 在飞行中时
+ * `page.cdp()` 无法派发 continue，导致导航死锁。页面内 shim 同步生效，不影响导航。
+ * 规则同时通过 addScriptToEvaluateOnNewDocument 注入，导航后仍有效。
+ */
+function installMockRules(rules) {
+  window.__nlMockRules = rules || [];
+  if (window.__nlMockInstalled) return true;
+  window.__nlMockInstalled = true;
+  const globToRe = (p) => new RegExp('^' + String(p)
+    .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+    .replace(/\*/g, '.*')
+    .replace(/\?/g, '.') + '$');
+  const match = (url) => {
+    let abs = String(url);
+    try { abs = new URL(abs, location.href).href; } catch (e) {}
+    return (window.__nlMockRules || []).find((r) => {
+      try { return globToRe(r.pattern).test(abs); } catch (e) { return abs.indexOf(String(r.pattern)) >= 0; }
     });
-    try {
-      if (rule?.abort) {
-        await page.cdp('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' });
-      } else if (rule) {
-        const headers = Object.entries({ 'content-type': 'application/json', ...(rule.headers ?? {}) })
-          .map(([name, value]) => ({ name, value: String(value) }));
-        await page.cdp('Fetch.fulfillRequest', {
-          requestId,
-          responseCode: rule.status ?? 200,
-          responseHeaders: headers,
-          body: Buffer.from(String(rule.body ?? ''), 'utf8').toString('base64'),
-        });
-      } else {
-        await page.cdp('Fetch.continueRequest', { requestId });
+  };
+  const origFetch = window.fetch;
+  if (typeof origFetch === 'function') {
+    window.fetch = function (input, init) {
+      const url = typeof input === 'string' ? input : (input && input.url) || String(input);
+      const rule = match(url);
+      if (rule && rule.abort) return Promise.reject(new TypeError('Failed to fetch (blocked by nl-ego-test)'));
+      if (rule) {
+        const body = rule.body == null ? '' : String(rule.body);
+        const headers = Object.assign({ 'content-type': 'application/json' }, rule.headers || {});
+        return Promise.resolve(new Response(body, { status: rule.status || 200, headers }));
       }
-    } catch {
-      // 请求可能已被浏览器取消；忽略
-    }
+      return origFetch.call(this, input, init);
+    };
   }
+  const OrigXHR = window.XMLHttpRequest;
+  if (OrigXHR) {
+    const origOpen = OrigXHR.prototype.open;
+    const origSend = OrigXHR.prototype.send;
+    OrigXHR.prototype.open = function (method, url) {
+      this.__nlUrl = url;
+      return origOpen.apply(this, arguments);
+    };
+    OrigXHR.prototype.send = function () {
+      const rule = match(this.__nlUrl || '');
+      if (!rule) return origSend.apply(this, arguments);
+      const xhr = this;
+      setTimeout(function () {
+        const def = (k, v) => { try { Object.defineProperty(xhr, k, { value: v, configurable: true }); } catch (e) {} };
+        if (rule.abort) {
+          def('readyState', 4); def('status', 0); def('statusText', '');
+          xhr.dispatchEvent(new Event('readystatechange'));
+          xhr.dispatchEvent(new Event('error'));
+          xhr.dispatchEvent(new Event('loadend'));
+          return;
+        }
+        const text = rule.body == null ? '' : String(rule.body);
+        def('readyState', 4); def('status', rule.status || 200); def('statusText', 'OK');
+        def('responseText', text); def('response', text);
+        xhr.dispatchEvent(new Event('readystatechange'));
+        xhr.dispatchEvent(new Event('load'));
+        xhr.dispatchEvent(new Event('loadend'));
+      }, 0);
+      return undefined;
+    };
+  }
+  return true;
+}
+
+/** 在当前页安装/更新规则，并注入到后续导航 */
+async function applyMockRules(page, rules) {
+  await page.evaluate(installMockRules, rules).catch(() => undefined);
+  const source = `(${installMockRules.toString()})(${JSON.stringify(rules)});`;
+  await page.cdp('Page.addScriptToEvaluateOnNewDocument', { source }).catch(() => undefined);
 }
 
 function normalizeNetwork(events) {

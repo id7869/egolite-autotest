@@ -49,7 +49,7 @@
 
 ## 4. 文档收口
 
-- 能力数字统一：**80 动作 / 30 断言 / 12 定位族 / 14 错误分类 / 100 项单测**。
+- 能力数字统一：**80 动作 / 30 断言 / 12 定位族 / 14 错误分类 / 103 项单测**。
 - `step-ir.md` 由生成器重新生成，消除漂移。
 - 错误分类新增 `BUSINESS_RULE` 的实际产生规则；`CLASSIFY` 与文档一致。
 
@@ -57,7 +57,7 @@
 
 ```
 node --test "tests/*.test.mjs"      → 100 passed / 0 failed
-node scripts/generic-regression.mjs → 83 步：82 通过 + 1 预期软失败（0 失败）
+node scripts/generic-regression.mjs → 90 步：89 通过 + 1 预期软失败（0 失败）
 node src/cli.mjs suite suite-advanced.json --concurrency 2 → 2/2
 node scripts/ci-check.mjs --with-ego → 全绿
 ```

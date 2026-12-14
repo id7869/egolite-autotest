@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseNlCase } from '../parser/nl-case.mjs';
 import { parseSemantic, expandSemantic } from '../parser/semantic.mjs';
-import { resolveAsset, AssetError } from '../assets/resolver.mjs';
+import { resolveAsset, hasWorkspaceBoundary, AssetError } from '../assets/resolver.mjs';
 
 /** 极简参数串解析：`企业id=1 账号=2` */
 export function parseArgs(text) {
@@ -28,6 +28,9 @@ export function buildPlan(caseFile, readUtf8, options = {}) {
   const read = readUtf8 ?? ((f) => fs.readFileSync(path.resolve(f), 'utf8').replace(/^﻿/, ''));
   const parsed = parseNlCase(read(caseFile), { sourcePath: path.resolve(caseFile) });
   const warnings = [...parsed.warnings];
+  if (!hasWorkspaceBoundary(caseFile, options.workspaceRoot)) {
+    warnings.push('未找到工作区边界（_meta.json/.git/业务语义/数据集）：资产层级仅用例自身一级；建议用 --root 指定工作区');
+  }
   const semanticCache = new Map();
   const planSteps = [];
 

@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -44,8 +44,17 @@ function fakeRunner(behavior) {
   return fn;
 }
 
+const TMP_DIRS = [];
+after(() => {
+  for (const dir of TMP_DIRS) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+  }
+});
+
 function tmpDir(prefix = 'nl-ego-test-') {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  TMP_DIRS.push(dir);
+  return dir;
 }
 
 /* ------------------------------- SessionManager ------------------------------- */
@@ -581,6 +590,25 @@ test('会话：活跃会话上限返回 SESSION_LIMIT', async () => {
   const mgr = new SessionManager({ runner: fakeRunner(() => ({})), runsRoot: root, maxActiveSessions: 1 });
   mgr.create({});
   assert.throws(() => mgr.create({}), (e) => e.code === 'SESSION_LIMIT');
+});
+
+test('会话：页面别名跨批次传递（HTTP 主路径）', async () => {
+  const root = tmpDir();
+  const runner = fakeRunner(() => ({}));
+  const original = runner;
+  const aliasRunner = async (steps, opts = {}) => {
+    const result = await original(steps, opts);
+    const hasNewPage = (steps ?? []).some((x) => x.action === 'newPage' && x.label);
+    if (hasNewPage) result.data.pageAliases = { second: 'p2' };
+    return result;
+  };
+  aliasRunner.calls = runner.calls;
+  const mgr = new SessionManager({ runner: aliasRunner, runsRoot: root });
+  const s = mgr.create({});
+  await mgr.addSteps(s.id, [{ id: 'a', action: 'newPage', label: 'second' }]);
+  await mgr.addSteps(s.id, [{ id: 'b', action: 'switchPage', label: 'second' }]);
+  const secondCall = runner.calls.at(-1);
+  assert.deepEqual(secondCall.opts.pageAliases, { second: 'p2' }, '第二批应收到持久化的别名');
 });
 
 test('会话：服务重启后可从 session.json 恢复查询', async () => {

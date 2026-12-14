@@ -73,8 +73,10 @@ async function readActual(page, step, assertion, deps = {}) {
     // 视觉断言需要 PNG 与基线对比：不在页面内求值，交给执行器处理
     throw new AssertionError('visual 断言需由执行器处理（截图 + 基线比对）', { kind });
   }
-  // hidden/attached/detached 需要匹配不可见元素（否则语义定位族必然失败）
-  const includeHidden = kind === 'hidden' || kind === 'attached' || kind === 'detached';
+  // hidden/attached/detached 需要匹配不可见元素（否则语义定位族必然失败）；
+  // visible:false 语义等价于 hidden:true，也必须匹配不可见元素。
+  const includeHidden = kind === 'hidden' || kind === 'attached' || kind === 'detached'
+    || (kind === 'visible' && assertion.expected === false);
   if (kind === 'rowCount') {
     const css = await resolveCss(page, step.target, { includeHidden: true });
     return withQuery(page, COUNT_SOURCE, css);
@@ -205,13 +207,21 @@ async function readConsole(page, assertion, deps = {}) {
     .map((e) => ({
       type: e.params?.type,
       text: (e.params?.args ?? []).map((a) => a.value ?? a.description ?? '').join(' '),
+      ts: Number(e.params?.timestamp ?? e.timestamp ?? 0), // CDP：秒（可缺省）
     }));
+  // 时间窗：since（ISO）与 withinMs（相对当前）——只对带时间戳的 console 事件生效
+  const nowSec = Date.now() / 1000;
+  const sinceSec = assertion.since ? Date.parse(assertion.since) / 1000 : null;
+  const minSec = assertion.withinMs !== undefined
+    ? nowSec - Number(assertion.withinMs) / 1000
+    : sinceSec;
+  const timed = minSec === null ? messages : messages.filter((m) => !m.ts || m.ts >= minSec);
   if (assertion.kind === 'noConsoleErrors') {
-    const errors = messages.filter((m) => m.type === 'error');
+    const errors = timed.filter((m) => m.type === 'error');
     return errors.length === 0;
   }
   const expected = String(assertion.expected ?? '');
-  const hit = messages.find((m) => m.text.includes(expected));
+  const hit = timed.find((m) => m.text.includes(expected));
   return hit ? hit.text : '';
 }
 

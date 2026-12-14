@@ -46,7 +46,7 @@ export const ASSERTIONS = {
   title: { group: 'page', target: false, expected: 'string', compare: 'contains' },
 
   // ---------------------------------------------------------------- 表格
-  row: { group: 'table', target: true, expected: 'string', compare: 'equals', optional: ['column'] },
+  row: { group: 'table', target: true, expected: 'string', compare: 'equals' },
   rowCount: { group: 'table', target: true, expected: 'number', compare: 'equals' },
 
   // ---------------------------------------------------------------- 网络

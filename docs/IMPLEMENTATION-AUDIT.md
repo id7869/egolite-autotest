@@ -18,7 +18,7 @@
 | **P2 增强** | **4/4 完成（P2-1 受环境限制时诚实降级）** |
 | **工程化** | ✅ CI 工作流 + 本地门禁脚本 |
 
-**验证基线**：单测 **100** 项全绿；通用回归 83 步（82 通过 + 1 预期软失败）；进阶套件 2/2（并发 2）；skill 自检 5/5；HTTP 服务真机端到端通过。
+**验证基线**：单测 **103** 项全绿；通用回归 90 步（89 通过 + 1 预期软失败）；进阶套件 2/2（并发 2）；skill 自检 5/5；HTTP 服务真机端到端通过。
 
 ---
 
@@ -115,7 +115,7 @@
 ## 7. 复现验证
 
 ```bash
-# 单测（100 项）
+# 单测（103 项）
 node --test "tests/*.test.mjs"
 
 # CI 门禁（不含 ego）
@@ -163,7 +163,22 @@ node skills/nl-ego-test/scripts/api.mjs cases
 修复后基线：
 
 ```
-node --test "tests/*.test.mjs"      → 100 passed
-node scripts/generic-regression.mjs → 83 步：82 通过 + 1 预期软失败，0 失败
+node --test "tests/*.test.mjs"      → 103 passed
+node scripts/generic-regression.mjs → 90 步：89 通过 + 1 预期软失败，0 失败
+node scripts/ci-check.mjs --with-ego → 全绿
+```
+
+---
+
+## 10. 第二轮复评修复（2026-12-14）
+
+pi 对 `87681f1` 做第二轮真机复评后，又修复了 2 条 P1 与 8 条 P2：mock/block 导航死锁（改用页面内 fetch/XHR shim）、效果探针 flaky（去掉网络分支）、页面别名跨批次持久化、`visible:false` 隐藏断言、资产边界无 root 时收敛、单测临时目录清理、IIFE 求值、console 时间窗等。详见
+[`docs/REVIEW-FIXES-2026-12-11-R2.md`](REVIEW-FIXES-2026-12-11-R2.md)。
+
+修复后基线：
+
+```
+node --test "tests/*.test.mjs"      → 103 passed
+node scripts/generic-regression.mjs → 90 步：89 通过 + 1 预期软失败，0 失败
 node scripts/ci-check.mjs --with-ego → 全绿
 ```

@@ -321,25 +321,3 @@ async function resolveRow(page, candidate) {
   return { selector: `loc=css:${css}`, css, kind: 'row', rowText: outcome.rowText };
 }
 
-/** 把任意选择器标记成 CSS（断言兜底用） */
-async function markBySelector(page, selector) {
-  const token = `m${Date.now().toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`;
-  const outcome = await page.evaluate(
-    (p) => {
-      const attr = p.attr;
-      const sel = p.selector;
-      let el = null;
-      try {
-        el = document.querySelector(sel);
-      } catch {
-        return { ok: false, code: 'SELECTOR_INVALID' };
-      }
-      if (!el) return { ok: false, code: 'LOCATOR_NOT_FOUND' };
-      el.setAttribute(attr, p.token);
-      return { ok: true };
-    },
-    { selector, token, attr: MARK_ATTR },
-  );
-  if (!outcome.ok) throw new LocatorError(outcome.code, `选择器无法转 CSS：${selector}`);
-  return `[${MARK_ATTR}="${token}"]`;
-}

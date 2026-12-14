@@ -10,7 +10,7 @@
 | S0-1 用例解析（真实 `资信开户.md`） | ✅ | `node src/cli.mjs plan <case.md>` → 15 步 + 2 预期 |
 | S0-2 资产层级（公共级/用例级、同名覆盖） | ✅ | `node src/cli.mjs assets <case.md>`；单测覆盖 |
 | S0-3 业务语义（参数化 + 展开） | ✅ | 单测全绿 |
-| S0-4 通用执行器（75 动作 / 29 断言） | ✅ | `node scripts/generic-regression.mjs` → 50 步全过 |
+| S0-4 通用执行器（80 动作 / 30 断言） | ✅ | `node scripts/generic-regression.mjs` → 90 步（89 通过 + 1 预期软失败） |
 | S0-5 交互升级（DOM→鼠标→祖先→键盘） | ✅ | vxe radio 实测 R0 失败、R1 成功 |
 | S0-6 失败取证与错误分类（14 类） | ✅ | 失败步骤自动带 snapshot/元素清单/console/network |
 | S0-7 优雅降级 | ✅ | 截图不可用 → 快照 + `degraded` 标记 |
@@ -30,7 +30,7 @@
 | S0-21 录制 / 视频 / CI | ✅ | `run --record` / `startScreencast` / `.github/workflows/ci.yml` |
 | S1-1 真实系统前 4 步 | ✅ | `node scripts/s1-credit-open.mjs` |
 | S1-2 真实系统 5–8 步 | 待做 | 见 `docs/S1-VERIFICATION.md` 的差异说明 |
-| S1-3 skill 交付 | 待做 | `skills/nl-ego-test/` |
+| S1-3 skill 交付 | ✅ | `skills/nl-ego-test/` |
 
 > **框架是通用的**：`generic-regression.mjs` 不依赖任何业务系统，覆盖定位/交互/断言/仿真/存储等能力面。
 > 资信开户只是联调样本，用于验证真实业务场景（SSO、vxe 表格、跨系统、验证码）。
@@ -64,7 +64,7 @@ egolite-autotest/
 │     └─ runtime/                       # 运行在 ego 内的执行器
 │        ├─ executor.mjs                # 动作分发 + 交互升级 + 取证
 │        ├─ locator.mjs                 # 12 定位族解析
-│        ├─ assertions.mjs              # 29 断言实现
+│        ├─ assertions.mjs              # 30 断言实现
 │        └─ eval.mjs                    # 表达式求值兼容层
 ├─ scripts/
 │  ├─ generic-regression.mjs            # 通用能力回归（不依赖业务系统）
@@ -75,7 +75,7 @@ egolite-autotest/
    ├─ parser.test.mjs                   # 解析单测
    ├─ mechanism.test.mjs                # 数据集/套件/重试/报告单测
    └─ fixtures/
-      ├─ generic-plan.json              # 50 步通用能力计划
+      ├─ generic-plan.json              # 90 步通用能力计划
       ├─ suite.json                     # 3 测试套件（含数据驱动）
       └─ site/                          # 本地验证站点 + data/customers.csv
 ```
@@ -90,7 +90,7 @@ node src/cli.mjs capabilities
 node src/cli.mjs serve --port 8788 --root <用例工作区>
 node skills/nl-ego-test/scripts/api.mjs health
 
-# 2) 通用能力回归（起本地站点，跑 50 步）
+# 2) 通用能力回归（起本地站点，跑 90 步）
 node scripts/generic-regression.mjs
 
 # 3) 套件回归（3 测试 / 5 行，含数据驱动；产出报告）
@@ -99,7 +99,7 @@ node src/cli.mjs suite tests/fixtures/suite.json --html report.html --json repor
 # 3b) 进阶能力（iframe / 软断言）+ 并行
 node src/cli.mjs suite tests/fixtures/suite-advanced.json --concurrency 2
 
-# 4) 单测（81 项）
+# 4) 单测（103 项）
 node --test "tests/*.test.mjs"
 
 # 4b) CI 门禁（本地）

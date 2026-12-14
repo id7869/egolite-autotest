@@ -34,7 +34,7 @@ function usage() {
       '  node src/cli.mjs parse    <case.md>',
       '  node src/cli.mjs assets   <case.md>',
       '  node src/cli.mjs assets refs <root> <name>',
-      '  node src/cli.mjs plan     <case.md> [--json]',
+      '  node src/cli.mjs plan     <case.md> [--json] [--root <workspace>]',
       '  node src/cli.mjs validate <plan.json>',
       '  node src/cli.mjs run      <plan.json> [--keep] [--record <out.json>] [--evidence <dir>] [--files <dir>] [--trace] [--retries N] [--continue]',
       '  node src/cli.mjs suite    <suite.json> [--html <path>] [--json <path>] [--tag t] [--grep re] [--dry]',
@@ -60,12 +60,15 @@ function cmdParse(file) {
   printJson(parseNlCase(readUtf8(file), { sourcePath: path.resolve(file) }));
 }
 
-function cmdAssets(file) {
-  printJson(listAssets(file));
+function cmdAssets(file, rest = []) {
+  const root = optionValue(rest, '--root');
+  printJson(listAssets(file, root ? { workspaceRoot: root } : {}));
 }
 
-function cmdPlan(file, json) {
-  const plan = buildPlan(file, readUtf8);
+function cmdPlan(file, rest = []) {
+  const json = rest.includes('--json');
+  const root = optionValue(rest, '--root');
+  const plan = buildPlan(file, readUtf8, root ? { workspaceRoot: root } : {});
   if (json) return printJson(plan);
   process.stdout.write(`用例：${plan.case.name}\n`);
   process.stdout.write(`地址：${plan.case.baseUrl ?? '（未声明）'}\n`);
@@ -245,10 +248,10 @@ try {
       const { findAssetReferences } = await import('./assets/scan.mjs');
       printJson(findAssetReferences(root, name, kindArg));
     } else {
-      cmdAssets(file);
+      cmdAssets(file, rest);
     }
   }
-  else if (command === 'plan') cmdPlan(file, rest.includes('--json'));
+  else if (command === 'plan') cmdPlan(file, rest);
   else if (command === 'validate') cmdValidate(file);
   else if (command === 'run') await cmdRun(file, rest);
   else if (command === 'suite') await cmdSuite(file, rest);

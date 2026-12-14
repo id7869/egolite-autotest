@@ -9,9 +9,12 @@
  * 也可以是普通表达式（`document.title`）；有参数时自动内联为立即调用。
  */
 
-/** 判断字符串是否像函数表达式 */
+/** 判断字符串是否像「函数定义」；立即调用表达式（IIFE）按普通表达式处理 */
 function looksLikeFunction(expression) {
-  return /^\s*(async\s+)?(function\b|\([^)]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)/.test(expression);
+  const source = String(expression).trim();
+  // 形如 `(() => 1+1)()` / `(function(){...})()`：已经是调用结果，不能再包一层调用
+  if (/\)\s*\([^)]*\)\s*;?$/.test(source)) return false;
+  return /^(async\s+)?(function\b|\([^)]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)/.test(source);
 }
 
 /**

@@ -136,6 +136,8 @@ export function buildExecutorInput(inputSteps, options = {}) {
     finish: options.finish !== false,
     // 失败即停 / 失败继续：必须透传，否则执行器恒按 true 处理
     stopOnFailure: options.stopOnFailure !== false,
+    // 页面别名（alias → ego label）：HTTP 会话跨批次恢复用
+    ...(options.pageAliases && Object.keys(options.pageAliases).length > 0 ? { pageAliases: options.pageAliases } : {}),
     options: {
       visualBaselineDir: path.resolve(options.visualBaselineDir ?? path.join(process.cwd(), '.visual-baselines')),
       ...(evidenceDir ? { evidenceDir } : {}),

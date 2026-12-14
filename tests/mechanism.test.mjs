@@ -295,6 +295,41 @@ test('软断言：默认让用例失败，strictSoft:false 放宽', async () => 
   assert.equal(loose.status, 'passed', 'strictSoft:false 仅记录');
 });
 
+test('表达式求值：IIFE 与函数定义都能正确执行', async () => {
+  const { evalWithArg } = await import('../src/ego/runtime/eval.mjs');
+  const page = {
+    evaluate: async (source, arg) => {
+      if (typeof source === 'function') return source(arg);
+      // eslint-disable-next-line no-new-func
+      return new Function('__arg', `return (${source});`)(arg);
+    },
+  };
+  assert.equal(await evalWithArg(page, '(() => 1 + 1)()'), 2);
+  assert.equal(await evalWithArg(page, '(function () { return 2; })()'), 2);
+  assert.equal(await evalWithArg(page, '() => 5'), 5);
+  assert.equal(await evalWithArg(page, '(x) => x + 1', 4), 5);
+});
+
+test('资产解析：无工作区边界时不会上溯到用户目录', async () => {
+  const { inferLevelDirs, resolveAsset } = await import('../src/assets/resolver.mjs');
+  const base = fsx.mkdtempSync(pathx.join(osx.tmpdir(), 'nl-ego-escape-'));
+  const ws = pathx.join(base, 'rv-ws');
+  fsx.mkdirSync(pathx.join(ws, '测试用例'), { recursive: true });
+  fsx.mkdirSync(pathx.join(base, '业务语义'), { recursive: true });
+  fsx.writeFileSync(pathx.join(ws, '测试用例', 'a.md'), '# t\n', 'utf8');
+  fsx.writeFileSync(pathx.join(base, '业务语义', '外层.semantic.md'), '---\nname: 外层\n---\nx\n', 'utf8');
+  try {
+    const levels = inferLevelDirs(pathx.join(ws, '测试用例', 'a.md'));
+    assert.equal(levels.length, 1, '无边界时只保留用例自身层级');
+    assert.throws(
+      () => resolveAsset({ caseFilePath: pathx.join(ws, '测试用例', 'a.md'), kind: 'semantics', ref: '外层' }),
+      (e) => e.code === 'ASSET_NOT_FOUND',
+    );
+  } finally {
+    fsx.rmSync(base, { recursive: true, force: true });
+  }
+});
+
 test('视觉：update 覆盖已有基线', async () => {
   const { evaluateVisual } = await import('../src/core/visual.mjs');
   const actual = Buffer.from('x');

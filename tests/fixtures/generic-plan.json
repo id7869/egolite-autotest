@@ -637,6 +637,20 @@
       "intent": "隐藏文本断言（includeHidden）"
     },
     {
+      "id": "s60v",
+      "action": "assert",
+      "target": {
+        "by": "text",
+        "text": "仅此处出现的隐藏提示",
+        "exact": true
+      },
+      "assert": {
+        "kind": "visible",
+        "expected": false
+      },
+      "intent": "visible:false 断言隐藏元素"
+    },
+    {
       "id": "s61",
       "action": "check",
       "target": {
@@ -714,6 +728,12 @@
       "intent": "开启 mock"
     },
     {
+      "id": "s68n",
+      "action": "goto",
+      "url": "http://127.0.0.1:4183/app.html",
+      "intent": "启用 mock 后导航（不得死锁）"
+    },
+    {
       "id": "s69",
       "action": "evaluate",
       "expression": "() => { window.__m = null; fetch('/mock-api').then(r=>r.json()).then(x=>{window.__m=x.m}).catch(()=>{window.__m=-1}); return true; }",
@@ -742,6 +762,12 @@
         "**/blocked.js"
       ],
       "intent": "阻断指定请求"
+    },
+    {
+      "id": "s71n",
+      "action": "goto",
+      "url": "http://127.0.0.1:4183/app.html",
+      "intent": "启用 block 后导航（不得死锁）"
     },
     {
       "id": "s72",

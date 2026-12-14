@@ -46,8 +46,10 @@ lines.push('| `verify` | 交互效果判定与自动升级 R0→R3；不写时�
 lines.push('| `allowNoEffect: true` | 显式允许点击后无任何可观测效果（默认会判 `ACTION_NO_EFFECT`） |');
 lines.push('| `timeoutMs` / `ms` | 数字且非负；断言默认 5s、导航 20s |');
 lines.push('');
-lines.push('> `waitForResponse` / `waitForRequest` 采用事件缓冲：可先等待后触发；若目标请求已发生，也能从缓冲命中。');
+lines.push('> `mockRoute` / `blockURLs` 使用页面内 fetch/XHR shim（+ Network 静态资源阻断），启用后**可以继续导航/await fetch**，不会挂死。');
 lines.push('> `waitForPopup` 建议「先 click 再等待」；`paste` 在剪贴板不可用时降级 `insertText` 并标记 degraded；`setPermission` 在 ego 0.6.4.33 不可用，会报 `CAPABILITY_UNAVAILABLE`。');
+lines.push('> 页面别名（`newPage` 的 `label`）会随会话持久化，跨批次 `switchPage` 仍可用；`visible:false` 等价于隐藏断言。');
+lines.push('> 点击默认效果探针只看 DOM/URL/目标状态（不看网络总量），可用 `effectWindowMs` 调整窗口；确实无效果时可写 `allowNoEffect:true`。');
 lines.push('');
 lines.push('## 断言');
 lines.push('');

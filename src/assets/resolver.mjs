@@ -18,6 +18,7 @@
  */
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 export const LEVELS = [
@@ -68,13 +69,18 @@ export function inferLevelDirs(caseFilePath, options = {}) {
   const fileDirName = path.basename(fileDir).toLowerCase();
   const caseRoot = ['测试用例', '用例', 'cases'].includes(fileDirName) ? path.dirname(fileDir) : fileDir;
 
-  // 工作区边界：默认取工作区根（有 _meta.json/.git 的目录）或显式传入；
-  // 没有边界时只上溯到「文件系统根」——但绝不越过工作区去读别人的同名资产。
-  const boundary = options.boundary ? path.resolve(options.boundary) : findWorkspaceRoot(caseRoot);
+  // 工作区边界：显式传入 > .git/_meta.json > 工作区内资产目录 > 当前工作目录（用例位于其下时）。
+  // 找不到边界时**只取用例自身层级**（宁可少解析，也不上溯到用户目录读别人的同名资产）。
+  const explicit = options.boundary ? path.resolve(options.boundary) : null;
+  const cwd = process.cwd();
+  const boundary = explicit
+    ?? findWorkspaceRoot(caseRoot)
+    ?? (isWithin(cwd, caseRoot) ? path.resolve(cwd) : null);
 
   const dirs = [];
   let cursor = caseRoot;
-  for (const level of LEVELS) {
+  const maxLevels = boundary ? LEVELS.length : 1;
+  for (const level of LEVELS.slice(0, maxLevels)) {
     dirs.push({ level, dir: cursor });
     const next = path.dirname(cursor);
     if (next === cursor) break;
@@ -94,10 +100,13 @@ function isWithin(root, child) {
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
-/** 向上查找工作区根：含 _meta.json / .git 的最近目录；找不到返回 null */
+/** 向上查找工作区根：_meta.json / .git / 资产目录；到用户目录或盘符根即停 */
 function findWorkspaceRoot(start) {
+  const home = path.resolve(os.homedir());
   let cursor = path.resolve(start);
   for (let i = 0; i < 8; i += 1) {
+    // 用户目录/盘符根不是工作区边界（防止读到别的项目资产）
+    if (cursor === home || path.dirname(cursor) === cursor) return null;
     if (
       fs.existsSync(path.join(cursor, '_meta.json')) ||
       fs.existsSync(path.join(cursor, '.git'))
@@ -109,6 +118,17 @@ function findWorkspaceRoot(start) {
     cursor = next;
   }
   return null;
+}
+
+/** 是否找到了工作区边界（供 CLI 告警） */
+export function hasWorkspaceBoundary(caseFilePath, workspaceRoot) {
+  const abs = path.resolve(caseFilePath);
+  const fileDir = path.dirname(abs);
+  const fileDirName = path.basename(fileDir).toLowerCase();
+  const caseRoot = ['测试用例', '用例', 'cases'].includes(fileDirName) ? path.dirname(fileDir) : fileDir;
+  if (workspaceRoot) return true;
+  if (findWorkspaceRoot(caseRoot)) return true;
+  return isWithin(process.cwd(), caseRoot);
 }
 
 function readDirSafe(dir) {

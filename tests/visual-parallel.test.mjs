@@ -137,8 +137,12 @@ test('报告：内嵌失败截图 data URI', () => {
     }],
   };
   const html = renderHtmlReport(result);
-  assert.ok(html.includes('data:image/png;base64,'), '截图应内嵌为 data URI');
-  assert.ok(html.includes('失败截图'));
+  try {
+    assert.ok(html.includes('data:image/png;base64,'), '截图应内嵌为 data URI');
+    assert.ok(html.includes('失败截图'));
+  } finally {
+    fsx.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('报告：证据文件绝对路径被脱敏为文件名', () => {

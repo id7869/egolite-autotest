@@ -195,6 +195,8 @@ function statusOf(code) {
     case 'SESSION_INVALID':
     case 'STEPS_INVALID':
       return 422;
+    case 'SESSION_LIMIT':
+      return 429;
     default:
       return 400;
   }

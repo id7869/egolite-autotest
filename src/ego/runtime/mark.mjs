@@ -89,10 +89,13 @@ export async function markBy(page, kind, candidate, options = {}) {
         case 'label': {
           hits = findAll('[aria-label]').filter((el) => matches(el.getAttribute('aria-label'), value));
           if (hits.length === 0) {
-            for (const label of [...document.querySelectorAll('label')].filter((el) => matches(el.textContent, value))) {
+            const labels = docs.flatMap((doc) => [...doc.querySelectorAll('label')])
+              .filter((el) => matches(el.textContent, value));
+            for (const label of labels) {
               const forId = label.getAttribute('for');
+              const doc = label.ownerDocument;
               if (forId) {
-                const ctl = document.getElementById(forId);
+                const ctl = doc.getElementById(forId);
                 if (ctl) hits.push(ctl);
               }
               const inner = label.querySelector('input,textarea,select');
@@ -131,8 +134,12 @@ export async function markBy(page, kind, candidate, options = {}) {
           break;
         }
         case 'xpath': {
-          const r = document.evaluate(String(c.selector), document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
-          for (let i = 0; i < r.snapshotLength; i += 1) hits.push(r.snapshotItem(i));
+          for (const doc of docs) {
+            try {
+              const r = doc.evaluate(String(c.selector), doc, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+              for (let i = 0; i < r.snapshotLength; i += 1) hits.push(r.snapshotItem(i));
+            } catch (e) {}
+          }
           break;
         }
         default:

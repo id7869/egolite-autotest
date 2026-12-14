@@ -56,6 +56,7 @@ export async function runTest(test, runner, hooks = {}) {
           ...(options.filesDir ? { filesDir: options.filesDir } : {}),
           ...(options.evidenceDir ? { evidenceDir: options.evidenceDir } : {}),
           ...(options.trace ? { trace: true } : {}),
+          ...(options.pageAliases ? { pageAliases: options.pageAliases } : {}),
         });
         lastResult = result;
         // 软断言失败：默认让用例判失败（strictSoft:false 可放宽为仅记录）

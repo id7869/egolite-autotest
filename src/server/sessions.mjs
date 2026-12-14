@@ -85,6 +85,7 @@ export class SessionManager {
       runs: [],           // 每次批次的元信息
       spaceId: null,
       page: null,
+      pageAliases: {},
       url: null,
       title: null,
       cancelledRequested: false,
@@ -113,7 +114,9 @@ export class SessionManager {
         spaceName: session.spaceName,
         finish: false,
         signal: session.abort.signal,
+        pageAliases: session.pageAliases,
       });
+      session.pageAliases = result?.data?.pageAliases ?? session.pageAliases;
       session.spaceId = result?.data?.spaceId ?? session.spaceId;
       session.page = result?.data?.page ?? session.page;
       session.url = result?.data?.url ?? session.url;
@@ -185,6 +188,7 @@ export class SessionManager {
         ? { ...st, evidence: redactEvidenceFiles(st.evidence) }
         : st)),
       runs: session.runs,
+      pageAliases: session.pageAliases,
     };
   }
 
@@ -221,6 +225,7 @@ export class SessionManager {
         trace: session.options.trace === true,
         stepRetries: session.options.stepRetries,
         signal: session.abort.signal,
+        pageAliases: session.pageAliases,
       });
     } catch (e) {
       error = e;
@@ -239,6 +244,7 @@ export class SessionManager {
     const batchResults = result?.data?.steps ?? [];
     session.steps.push(...batchResults);
     session.spaceId = result?.data?.spaceId ?? session.spaceId;
+    session.pageAliases = result?.data?.pageAliases ?? session.pageAliases;
     session.url = result?.data?.url ?? session.url;
     session.title = result?.data?.title ?? session.title;
     session.runs.push({
@@ -284,10 +290,11 @@ export class SessionManager {
     }
     const result = await this.runner(
       [{ id: 'snapshot', action: 'snapshot', evidence: { snapshot: true } }],
-      { spaceName: session.spaceName, finish: false, signal: session.abort.signal },
+      { spaceName: session.spaceName, finish: false, signal: session.abort.signal, pageAliases: session.pageAliases },
     );
     const step = result?.data?.steps?.[0];
     session.spaceId = result?.data?.spaceId ?? session.spaceId;
+    session.pageAliases = result?.data?.pageAliases ?? session.pageAliases;
     session.page = result?.data?.page ?? session.page;
     session.url = result?.data?.url ?? session.url;
     session.title = result?.data?.title ?? session.title;

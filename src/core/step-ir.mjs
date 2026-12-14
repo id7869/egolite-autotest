@@ -7,8 +7,6 @@
 import { ACTIONS, ACTION_NAMES, ASSERT_ACTION } from './actions.mjs';
 import { ASSERTIONS, ASSERTION_KINDS } from './assertions.mjs';
 
-export const STEP_STATUSES = ['passed', 'failed', 'soft-failed', 'skipped', 'needs_human'];
-
 export class StepIrError extends Error {
   constructor(code, message, details = {}) {
     super(message);
