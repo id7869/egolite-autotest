@@ -41,10 +41,12 @@ export function createEventPump(page, options = {}) {
       try {
         const events = await page.events();
         if (!Array.isArray(events) || events.length === 0) return;
+        const receivedAt = Date.now();
         for (const event of events) {
           const bucket = bucketOf(event.method);
           const list = buffers[bucket];
-          list.push(event);
+          // ego 的 console 事件不带 timestamp：用进入泵的时间做相对时间窗
+          list.push({ ...event, _receivedAt: receivedAt });
           const cap = CAPS[bucket];
           if (list.length > cap) list.splice(0, list.length - cap);
         }

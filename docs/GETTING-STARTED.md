@@ -99,7 +99,7 @@ node src/cli.mjs suite tests/fixtures/suite.json --html report.html --json repor
 # 3b) 进阶能力（iframe / 软断言）+ 并行
 node src/cli.mjs suite tests/fixtures/suite-advanced.json --concurrency 2
 
-# 4) 单测（103 项）
+# 4) 单测（105 项）
 node --test "tests/*.test.mjs"
 
 # 4b) CI 门禁（本地）

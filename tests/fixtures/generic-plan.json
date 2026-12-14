@@ -730,7 +730,7 @@
     {
       "id": "s68n",
       "action": "goto",
-      "url": "http://127.0.0.1:4183/app.html",
+      "url": "$SITE_BASE/app.html",
       "intent": "启用 mock 后导航（不得死锁）"
     },
     {
@@ -766,7 +766,7 @@
     {
       "id": "s71n",
       "action": "goto",
-      "url": "http://127.0.0.1:4183/app.html",
+      "url": "$SITE_BASE/app.html",
       "intent": "启用 block 后导航（不得死锁）"
     },
     {

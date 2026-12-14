@@ -7,7 +7,7 @@
 **当前实现（`node src/cli.mjs capabilities`）**：动作 **80** 个 / 断言 **30** 个 / 定位族 **12** 个 / 12 个动作分组。
 **通用回归**：`node scripts/generic-regression.mjs` → 90 步（89 通过 + 1 项预期软失败）。
 **套件回归**：`node src/cli.mjs suite tests/fixtures/suite.json` → 3 测试 / 5 行（含数据驱动）全过。
-**单测**：103 项。
+**单测**：105 项。
 
 ---
 

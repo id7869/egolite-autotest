@@ -36,7 +36,7 @@ function usage() {
       '  node src/cli.mjs assets refs <root> <name>',
       '  node src/cli.mjs plan     <case.md> [--json] [--root <workspace>]',
       '  node src/cli.mjs validate <plan.json>',
-      '  node src/cli.mjs run      <plan.json> [--keep] [--record <out.json>] [--evidence <dir>] [--files <dir>] [--trace] [--retries N] [--continue]',
+      '  node src/cli.mjs run      <plan.json> [--keep] [--record <out.json>] [--evidence <dir>] [--files <dir>] [--trace] [--retries N] [--continue] [--no-evidence-screenshot]',
       '  node src/cli.mjs suite    <suite.json> [--html <path>] [--json <path>] [--tag t] [--grep re] [--dry]',
       '  node src/cli.mjs serve    [--port 8788] [--root <workspace>] [--runs <dir>]',
       '  node src/cli.mjs assets refs <root> <name> [--kind semantics|datasets]',
@@ -104,6 +104,7 @@ async function cmdRun(file, args) {
   const stepRetries = optionValue(args, '--retries');
   const recordPath = optionValue(args, '--record');
   const continueOnFailure = args.includes('--continue');
+  const noEvidenceScreenshot = args.includes('--no-evidence-screenshot');
   const result = await executeSteps(steps, {
     spaceName: plan.spaceName ?? `nl-ego-${path.basename(file, '.json')}`,
     keepRunDir: keep,
@@ -112,6 +113,7 @@ async function cmdRun(file, args) {
     ...(trace ? { trace } : {}),
     ...(stepRetries !== undefined ? { stepRetries: Number(stepRetries) } : {}),
     ...(continueOnFailure ? { stopOnFailure: false } : {}),
+    ...(noEvidenceScreenshot ? { evidenceScreenshot: false } : {}),
   });
   if (recordPath) {
     // 录制（P2-2 框架侧）：把本次执行的 StepIR 固化为可重放计划

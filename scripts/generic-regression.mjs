@@ -61,7 +61,8 @@ try {
       .replaceAll(':4183', `:${PORT}`)
       .replaceAll('app.html?nlrun=1', `app.html?nlrun=${stamp}`),
   );
-  const result = await executeSteps(steps, { spaceName: plan.spaceName ?? 'generic-regression' });
+  const result = await executeSteps(steps, {
+    evidenceScreenshot: false, spaceName: plan.spaceName ?? 'generic-regression' });
 
   const data = result.data ?? {};
   const list = data.steps ?? [];

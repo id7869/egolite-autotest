@@ -336,3 +336,32 @@ test('视觉：update 覆盖已有基线', async () => {
   const r = evaluateVisual({ actual, baseline: Buffer.from('y'), update: true });
   assert.equal(r.status, 'updated');
 });
+
+test('console 时间窗：withinMs / since 使用接收时间', async () => {
+  const { inTimeWindow } = await import('../src/ego/runtime/assertions.mjs');
+  const now = Date.now();
+  assert.equal(inTimeWindow(now - 5000, { withinMs: 1000 }, now), false, '旧事件应被 withinMs 排除');
+  assert.equal(inTimeWindow(now - 500, { withinMs: 1000 }, now), true, '新事件应保留');
+  assert.equal(inTimeWindow(now - 500, { since: new Date(now - 1000).toISOString() }, now), true);
+  assert.equal(inTimeWindow(now - 500, { since: new Date(now + 100000).toISOString() }, now), false, '未来 since 应排除');
+  assert.equal(inTimeWindow(0, { withinMs: 1 }, now), true, '无时间戳不排除');
+});
+
+test('事件泵：事件带接收时间戳', async () => {
+  const { createEventPump } = await import('../src/ego/runtime/event-pump.mjs');
+  let sent = false;
+  const page = {
+    events: async () => {
+      if (sent) return [];
+      sent = true;
+      return [{ method: 'Runtime.consoleAPICalled', params: { type: 'error', args: [{ value: 'x' }] } }];
+    },
+  };
+  const pump = createEventPump(page, { intervalMs: 10 });
+  pump.start();
+  await pump.flush();
+  const events = pump.snapshot('console');
+  await pump.stop();
+  assert.equal(events.length, 1);
+  assert.ok(events[0]._receivedAt > 0, '泵内事件应有接收时间');
+});

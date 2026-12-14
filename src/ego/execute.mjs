@@ -144,6 +144,7 @@ export function buildExecutorInput(inputSteps, options = {}) {
       ...(options.trace ? { trace: true } : {}),
       ...(options.stepRetries !== undefined ? { stepRetries: options.stepRetries } : {}),
       ...(options.strictSoft === false ? { strictSoft: false } : {}),
+      ...(options.evidenceScreenshot === false ? { evidenceScreenshot: false } : {}),
     },
   };
 }

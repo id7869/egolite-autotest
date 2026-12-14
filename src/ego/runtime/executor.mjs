@@ -43,6 +43,10 @@ export async function run(input) {
     // 跨批次：input.pageAliases 是 {alias: ego label}；本进程内可直接存 Page 对象
     pageAliases: new Map(Object.entries(input.pageAliases ?? {})),
     mockRules: [],
+    mockScriptIds: [],
+    // 会话级记忆：截图一旦超时，后续步骤不再重试（ego 窗口不可见时每次要 ~15s）
+    screenshotUnavailable: false,
+    screenshotUnavailableReason: null,
   };
 
   // 尽早开启 console 捕获（ego 默认隐藏 console）：必须在导航前开启，
@@ -339,11 +343,12 @@ async function executeStep(ctx, step, record) {
       // 通用策略：重试一次；仍失败则降级为 DOM 快照 + 明确标记，不让整条用例失败。
       for (let attempt = 1; attempt <= 2; attempt += 1) {
         try {
-          await page.screenshot({
+          await takeScreenshot(ctx, page, {
             ...(step.path ? { path: step.path } : {}),
             ...(step.fullPage ? { fullPage: true } : {}),
             ...(step.clip ? { clip: step.clip } : {}),
-          });
+            timeout: step.timeoutMs ?? SCREENSHOT_TIMEOUT_MS,
+          }, step.timeoutMs ?? SCREENSHOT_TIMEOUT_MS);
           return;
         } catch (error) {
           if (attempt === 2) {
@@ -476,7 +481,7 @@ async function executeStep(ctx, step, record) {
         body: step.body ?? '',
         headers: step.headers ?? {},
       });
-      await applyMockRules(page, ctx.mockRules);
+      await applyMockRules(ctx, page, ctx.mockRules);
       record.mockEnabled = true;
       return;
     }
@@ -484,13 +489,13 @@ async function executeStep(ctx, step, record) {
       for (const pattern of step.patterns ?? []) ctx.mockRules.push({ pattern, abort: true });
       // 双保险：Network 域负责静态资源，页面内 shim 负责 fetch/XHR（且不阻塞导航）
       await page.cdp('Network.setBlockedURLs', { urls: step.patterns }).catch(() => undefined);
-      await applyMockRules(page, ctx.mockRules);
+      await applyMockRules(ctx, page, ctx.mockRules);
       record.blocked = step.patterns;
       return;
     }
     case 'unmockRoute': {
       ctx.mockRules = [];
-      await applyMockRules(page, ctx.mockRules);
+      await applyMockRules(ctx, page, ctx.mockRules);
       await page.cdp('Network.setBlockedURLs', { urls: [] }).catch(() => undefined);
       record.mockEnabled = false;
       return;
@@ -908,18 +913,30 @@ async function beginEffectProbe(page, selector, windowMs) {
     const el = sel ? document.querySelector(sel) : null;
     window.__nlProbe = {
       count: 0,
+      phase: 'baseline',
+      baseline: new WeakSet(),
       url: location.href,
       outer: el ? el.outerHTML : null,
       checked: el && 'checked' in el ? Boolean(el.checked) : null,
       connected: Boolean(el),
       selector: sel,
     };
-    const obs = new MutationObserver((ms) => { window.__nlProbe.count += ms.length; });
+    const obs = new MutationObserver((ms) => {
+      const p = window.__nlProbe;
+      for (const m of ms) {
+        if (p.phase === 'baseline') p.baseline.add(m.target);
+        else if (!p.baseline.has(m.target)) p.count += 1;
+      }
+    });
     obs.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
     window.__nlProbe.obs = obs;
     return true;
   }, raw).catch(() => false);
-  return ok ? { url, selector: raw, windowMs } : null;
+  if (!ok) return null;
+  // 先观察 300ms，把页面自身定时器/动画变更的节点记入基线，点击后只认「新节点」的变更
+  await page.waitForTimeout(300);
+  await page.evaluate(() => { if (window.__nlProbe) window.__nlProbe.phase = 'after'; return true; }).catch(() => false);
+  return { url, selector: raw, windowMs };
 }
 
 /** 效果判定：DOM 变更 / URL 变化 / 网络活动 / 目标状态变化；轮询窗口内任一发生即算生效 */
@@ -1101,9 +1118,10 @@ async function runVisualAssertion(ctx, step, record) {
   let png = null;
   for (let attempt = 1; attempt <= 2; attempt += 1) {
     try {
-      png = await page.screenshot({
+      png = await takeScreenshot(ctx, page, {
         ...(a.clip ? { clip: a.clip } : {}),
         ...(a.fullPage ? { fullPage: true } : {}),
+        timeout: SCREENSHOT_TIMEOUT_MS,
       });
       break;
     } catch (error) {
@@ -1254,14 +1272,52 @@ async function waitForHealthy(page, step, ctx) {
 
 /* ------------------------------------------------------------------ 证据与分类 */
 
+const SCREENSHOT_TIMEOUT_MS = 5000;
+
+/** 截图统一入口：5s 超时；一旦超时，本批后续截图直接失败（避免每步 30s） */
+async function takeScreenshot(ctx, page, options = {}, timeoutMs = SCREENSHOT_TIMEOUT_MS) {
+  if (ctx.screenshotUnavailable) {
+    const err = new Error(`截图不可用：${ctx.screenshotUnavailableReason ?? '先前已超时'}`);
+    err.code = 'SCREENSHOT_UNAVAILABLE';
+    throw err;
+  }
+  let timer = null;
+  try {
+    return await Promise.race([
+      page.screenshot(options),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          const err = new Error(`截图超时（${timeoutMs}ms）：ego 窗口可能未显示（issue #620）`);
+          err.code = 'TIMEOUT';
+          reject(err);
+        }, timeoutMs);
+        if (typeof timer.unref === 'function') timer.unref();
+      }),
+    ]);
+  } catch (error) {
+    if (error?.code === 'TIMEOUT' || /timed out|timeout/i.test(String(error?.message ?? error))) {
+      ctx.screenshotUnavailable = true;
+      ctx.screenshotUnavailableReason = String(error?.message ?? error).slice(0, 200);
+    }
+    throw error;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 async function collectEvidence(ctx, step) {
   const page = ctx.getPage();
   const evidence = {};
   evidence.url = await safe(() => page.url());
   evidence.title = await safe(() => page.title());
   evidence.snapshot = await safe(() => page.snapshot());
-  // 失败截图（默认开启；ego 窗口未显示时会挂起 → 重试一次后降级）
-  evidence.screenshot = await captureEvidenceScreenshot(ctx).catch(() => null);
+  // 失败截图（默认开启；ego 窗口未显示时会挂起 → 一次超时后本批不再重试）
+  if (ctx.options?.evidenceScreenshot === false) {
+    evidence.screenshot = null;
+    evidence.screenshotSkipped = 'disabled by options.evidenceScreenshot=false';
+  } else {
+    evidence.screenshot = await captureEvidenceScreenshot(ctx).catch(() => null);
+  }
   evidence.interactive = await safe(() =>
     page.evaluate(() =>
       [...document.querySelectorAll('button,a,input,select,textarea,[role="button"],[role="menuitem"]')]
@@ -1304,7 +1360,10 @@ async function captureEvidenceScreenshot(ctx) {
   const targetPath = dir ? path.join(dir, `screenshot-${sanitizeName(ctx.currentStepId ?? 'step')}.png`) : null;
   for (let attempt = 1; attempt <= 2; attempt += 1) {
     try {
-      const out = await page.screenshot(targetPath ? { path: targetPath } : {});
+      const out = await takeScreenshot(ctx, page, {
+        ...(targetPath ? { path: targetPath } : {}),
+        timeout: SCREENSHOT_TIMEOUT_MS,
+      });
       if (typeof out === 'string' && fs.existsSync(out)) return { path: out, bytes: fs.statSync(out).size };
       return { inline: true };
     } catch {
@@ -1530,11 +1589,17 @@ function installMockRules(rules) {
   return true;
 }
 
-/** 在当前页安装/更新规则，并注入到后续导航 */
-async function applyMockRules(page, rules) {
+/** 在当前页安装/更新规则，并注入到后续导航（旧注入脚本先移除，避免累积） */
+async function applyMockRules(ctx, page, rules) {
   await page.evaluate(installMockRules, rules).catch(() => undefined);
+  for (const identifier of ctx.mockScriptIds ?? []) {
+    await page.cdp('Page.removeScriptToEvaluateOnNewDocument', { identifier }).catch(() => undefined);
+  }
+  ctx.mockScriptIds = [];
   const source = `(${installMockRules.toString()})(${JSON.stringify(rules)});`;
-  await page.cdp('Page.addScriptToEvaluateOnNewDocument', { source }).catch(() => undefined);
+  const added = await page.cdp('Page.addScriptToEvaluateOnNewDocument', { source }).catch(() => null);
+  const identifier = added?.identifier ?? added?.result?.identifier;
+  if (identifier) ctx.mockScriptIds.push(identifier);
 }
 
 function normalizeNetwork(events) {

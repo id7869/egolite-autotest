@@ -98,8 +98,8 @@
 | 动作 | 必填 | 可选 | ego 承载 |
 |---|---|---|---|
 | `mockRoute` | pattern | status, body, headers | `CDP Fetch.enable + fulfillRequest` |
-| `blockURLs` | patterns | — | `CDP Fetch.failRequest` |
-| `unmockRoute` | — | — | `CDP Fetch.disable` |
+| `blockURLs` | patterns | — | `Network.setBlockedURLs + 页面内 fetch/XHR shim` |
+| `unmockRoute` | — | — | `清空 shim 规则 + Network.setBlockedURLs([])` |
 | `recordNetwork` | — | path | `page.events()` |
 
 ### 存储（storage）
@@ -159,6 +159,7 @@
 > `waitForPopup` 建议「先 click 再等待」；`paste` 在剪贴板不可用时降级 `insertText` 并标记 degraded；`setPermission` 在 ego 0.6.4.33 不可用，会报 `CAPABILITY_UNAVAILABLE`。
 > 页面别名（`newPage` 的 `label`）会随会话持久化，跨批次 `switchPage` 仍可用；`visible:false` 等价于隐藏断言。
 > 点击默认效果探针只看 DOM/URL/目标状态（不看网络总量），可用 `effectWindowMs` 调整窗口；确实无效果时可写 `allowNoEffect:true`。
+> `screenshot` 支持 `timeoutMs`（默认 5s）；ego 窗口不可见时快速降级，且同一批次后续截图直接降级。CI 可用 `--no-evidence-screenshot` 关闭失败取证截图。
 
 ## 断言
 

@@ -100,8 +100,8 @@ export const ACTIONS = {
 
   // ---------------------------------------------------------------- 网络
   mockRoute: { group: 'network', ego: 'CDP Fetch.enable + fulfillRequest', requires: ['pattern'], optional: ['status', 'body', 'headers'] },
-  blockURLs: { group: 'network', ego: 'CDP Fetch.failRequest', requires: ['patterns'] },
-  unmockRoute: { group: 'network', ego: 'CDP Fetch.disable', requires: [] },
+  blockURLs: { group: 'network', ego: 'Network.setBlockedURLs + 页面内 fetch/XHR shim', requires: ['patterns'] },
+  unmockRoute: { group: 'network', ego: '清空 shim 规则 + Network.setBlockedURLs([])', requires: [] },
   recordNetwork: { group: 'network', ego: 'page.events()', requires: [], optional: ['path'] },
 
   // ---------------------------------------------------------------- 存储

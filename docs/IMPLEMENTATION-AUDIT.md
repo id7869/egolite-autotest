@@ -18,7 +18,7 @@
 | **P2 增强** | **4/4 完成（P2-1 受环境限制时诚实降级）** |
 | **工程化** | ✅ CI 工作流 + 本地门禁脚本 |
 
-**验证基线**：单测 **103** 项全绿；通用回归 90 步（89 通过 + 1 预期软失败）；进阶套件 2/2（并发 2）；skill 自检 5/5；HTTP 服务真机端到端通过。
+**验证基线**：单测 **105** 项全绿；通用回归 90 步（89 通过 + 1 预期软失败）；进阶套件 2/2（并发 2）；skill 自检 5/5；HTTP 服务真机端到端通过。
 
 ---
 
@@ -115,7 +115,7 @@
 ## 7. 复现验证
 
 ```bash
-# 单测（103 项）
+# 单测（105 项）
 node --test "tests/*.test.mjs"
 
 # CI 门禁（不含 ego）
@@ -163,7 +163,7 @@ node skills/nl-ego-test/scripts/api.mjs cases
 修复后基线：
 
 ```
-node --test "tests/*.test.mjs"      → 103 passed
+node --test "tests/*.test.mjs"      → 105 passed
 node scripts/generic-regression.mjs → 90 步：89 通过 + 1 预期软失败，0 失败
 node scripts/ci-check.mjs --with-ego → 全绿
 ```
@@ -178,7 +178,22 @@ pi 对 `87681f1` 做第二轮真机复评后，又修复了 2 条 P1 与 8 条 P
 修复后基线：
 
 ```
-node --test "tests/*.test.mjs"      → 103 passed
+node --test "tests/*.test.mjs"      → 105 passed
+node scripts/generic-regression.mjs → 90 步：89 通过 + 1 预期软失败，0 失败
+node scripts/ci-check.mjs --with-ego → 全绿
+```
+
+---
+
+## 11. 第三轮复评修复（2026-12-14）
+
+pi 对 `6faa743` 做第三轮复评后，修复了 `since/withinMs` 空操作（事件泵接收时间）、效果探针被页面定时器干扰（基线节点过滤）、截图取证代价（timeout + 会话记忆 + 关闭开关），并统一 mock 描述、去重注入脚本、回归改用 `$SITE_BASE`。详见
+[`docs/REVIEW-FIXES-2026-12-14-R3.md`](REVIEW-FIXES-2026-12-14-R3.md)。
+
+修复后基线：
+
+```
+node --test "tests/*.test.mjs"      → 105 passed
 node scripts/generic-regression.mjs → 90 步：89 通过 + 1 预期软失败，0 失败
 node scripts/ci-check.mjs --with-ego → 全绿
 ```

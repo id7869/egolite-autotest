@@ -207,15 +207,10 @@ async function readConsole(page, assertion, deps = {}) {
     .map((e) => ({
       type: e.params?.type,
       text: (e.params?.args ?? []).map((a) => a.value ?? a.description ?? '').join(' '),
-      ts: Number(e.params?.timestamp ?? e.timestamp ?? 0), // CDP：秒（可缺省）
+      // 毫秒时间戳：优先泵内接收时间；无泵时按「刚收到」处理
+      ts: Number(e._receivedAt ?? (e.params?.timestamp ? e.params.timestamp * 1000 : Date.now())),
     }));
-  // 时间窗：since（ISO）与 withinMs（相对当前）——只对带时间戳的 console 事件生效
-  const nowSec = Date.now() / 1000;
-  const sinceSec = assertion.since ? Date.parse(assertion.since) / 1000 : null;
-  const minSec = assertion.withinMs !== undefined
-    ? nowSec - Number(assertion.withinMs) / 1000
-    : sinceSec;
-  const timed = minSec === null ? messages : messages.filter((m) => !m.ts || m.ts >= minSec);
+  const timed = messages.filter((m) => inTimeWindow(m.ts, assertion));
   if (assertion.kind === 'noConsoleErrors') {
     const errors = timed.filter((m) => m.type === 'error');
     return errors.length === 0;
@@ -223,6 +218,18 @@ async function readConsole(page, assertion, deps = {}) {
   const expected = String(assertion.expected ?? '');
   const hit = timed.find((m) => m.text.includes(expected));
   return hit ? hit.text : '';
+}
+
+/** 时间窗判定（毫秒）：since（ISO）与 withinMs（相对当前） */
+export function inTimeWindow(ts, assertion, now = Date.now()) {
+  let min = null;
+  if (assertion.withinMs !== undefined) min = now - Number(assertion.withinMs);
+  else if (assertion.since) {
+    const parsed = Date.parse(assertion.since);
+    if (Number.isFinite(parsed)) min = parsed;
+  }
+  if (min === null) return true;
+  return !ts || ts >= min;
 }
 
 async function readBusinessMessages(page, assertion) {
