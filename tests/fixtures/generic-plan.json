@@ -890,6 +890,24 @@
         "expected": "请填写用户名"
       },
       "intent": "状态文案"
+    },
+    {
+      "id": "s86",
+      "action": "evaluate",
+      "expression": "() => { console.error(\"Cannot find module './views/old.vue'\"); return true; }",
+      "intent": "制造上一页前端错误"
+    },
+    {
+      "id": "s87",
+      "action": "goto",
+      "url": "$SITE_BASE/app.html",
+      "intent": "导航到干净页面"
+    },
+    {
+      "id": "s88",
+      "action": "waitForHealthy",
+      "timeoutMs": 5000,
+      "intent": "waitForHealthy 不得被上一页错误污染"
     }
   ]
 }

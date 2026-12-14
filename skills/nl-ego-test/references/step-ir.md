@@ -97,7 +97,7 @@
 
 | 动作 | 必填 | 可选 | ego 承载 |
 |---|---|---|---|
-| `mockRoute` | pattern | status, body, headers | `CDP Fetch.enable + fulfillRequest` |
+| `mockRoute` | pattern | status, body, headers | `页面内 fetch/XHR shim（仅 fetch/XHR；静态资源用 blockURLs）` |
 | `blockURLs` | patterns | — | `Network.setBlockedURLs + 页面内 fetch/XHR shim` |
 | `unmockRoute` | — | — | `清空 shim 规则 + Network.setBlockedURLs([])` |
 | `recordNetwork` | — | path | `page.events()` |

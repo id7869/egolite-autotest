@@ -365,3 +365,45 @@ test('事件泵：事件带接收时间戳', async () => {
   assert.equal(events.length, 1);
   assert.ok(events[0]._receivedAt > 0, '泵内事件应有接收时间');
 });
+
+test('截图选项：不向 ego 透传 timeout 等非法字段', async () => {
+  const { screenshotOptions } = await import('../src/ego/runtime/executor.mjs');
+  const opts = screenshotOptions({ path: 'x.png', fullPage: true, clip: { x: 1 }, timeout: 5000, foo: 1 });
+  assert.deepEqual(opts, { path: 'x.png', fullPage: true, clip: { x: 1 } });
+  assert.equal('timeout' in opts, false);
+});
+
+test('takeScreenshot：参数错误不污染记忆，真实超时才标记不可用', async () => {
+  const { takeScreenshot } = await import('../src/ego/runtime/executor.mjs');
+  const ctx1 = {};
+  const page1 = {
+    screenshot: async (opts) => {
+      assert.equal('timeout' in opts, false, '不得透传 timeout');
+      throw new Error('page.screenshot received unknown option: timeout');
+    },
+  };
+  await assert.rejects(() => takeScreenshot(ctx1, page1, { timeout: 5000 }, 50));
+  assert.notEqual(ctx1.screenshotUnavailable, true, 'unknown option 不是窗口不可见');
+
+  const ctx2 = {};
+  const page2 = { screenshot: () => new Promise(() => {}) };
+  await assert.rejects(() => takeScreenshot(ctx2, page2, {}, 20), (e) => e.code === 'TIMEOUT');
+  assert.equal(ctx2.screenshotUnavailable, true, '真实超时应记住不可用');
+});
+
+test('截图→视觉：截图返回有效 PNG 时比对链路可用', async () => {
+  const { takeScreenshot } = await import('../src/ego/runtime/executor.mjs');
+  const { encodePng, evaluateVisual } = await import('../src/core/visual.mjs');
+  const png = encodePng({ width: 2, height: 2, channels: 3, data: Buffer.from(Array(12).fill(128)) });
+  const ctx = {};
+  const page = {
+    screenshot: async (opts) => {
+      assert.deepEqual(opts, {}, '不得带非法参数');
+      return png;
+    },
+  };
+  const actual = await takeScreenshot(ctx, page, { timeout: 5000 }, 1000);
+  assert.ok(Buffer.isBuffer(actual));
+  const result = evaluateVisual({ actual, baseline: png, update: false });
+  assert.equal(result.status, 'passed');
+});

@@ -99,7 +99,7 @@ export const ACTIONS = {
   uploadFileChooser: { group: 'dialog', ego: 'page.waitForFileChooser + setFiles', requires: ['files'], optional: ['trigger'] },
 
   // ---------------------------------------------------------------- 网络
-  mockRoute: { group: 'network', ego: 'CDP Fetch.enable + fulfillRequest', requires: ['pattern'], optional: ['status', 'body', 'headers'] },
+  mockRoute: { group: 'network', ego: '页面内 fetch/XHR shim（仅 fetch/XHR；静态资源用 blockURLs）', requires: ['pattern'], optional: ['status', 'body', 'headers'] },
   blockURLs: { group: 'network', ego: 'Network.setBlockedURLs + 页面内 fetch/XHR shim', requires: ['patterns'] },
   unmockRoute: { group: 'network', ego: '清空 shim 规则 + Network.setBlockedURLs([])', requires: [] },
   recordNetwork: { group: 'network', ego: 'page.events()', requires: [], optional: ['path'] },

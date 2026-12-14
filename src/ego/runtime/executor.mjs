@@ -47,6 +47,8 @@ export async function run(input) {
     // 会话级记忆：截图一旦超时，后续步骤不再重试（ego 窗口不可见时每次要 ~15s）
     screenshotUnavailable: false,
     screenshotUnavailableReason: null,
+    // 当前页面代际：只统计本代之后收到的 console 事件（防旧页事件跨导航污染）
+    pageEpoch: Date.now(),
   };
 
   // 尽早开启 console 捕获（ego 默认隐藏 console）：必须在导航前开启，
@@ -174,12 +176,12 @@ async function executeStep(ctx, step, record) {
   switch (action) {
     // ---------------------------------------------------------------- 导航
     case 'goto':
+      await resetConsoleErrors(ctx);
       await page.goto(step.url, { timeout: step.timeoutMs ?? DEFAULT_NAV_TIMEOUT_MS });
-      resetConsoleErrors(ctx);
       return;
     case 'reload':
+      await resetConsoleErrors(ctx);
       await page.reload({ timeout: step.timeoutMs ?? DEFAULT_NAV_TIMEOUT_MS });
-      resetConsoleErrors(ctx);
       return;
     case 'goBack':
       await page.evaluate(() => history.back());
@@ -312,7 +314,7 @@ async function executeStep(ctx, step, record) {
       if (step.label) ctx.pageAliases.set(step.label, p);
       ctx.setPage(p);
       ctx.rebindPump?.(p);
-      resetConsoleErrors(ctx);
+      await resetConsoleErrors(ctx);
       return;
     }
     case 'switchPage': {
@@ -325,7 +327,7 @@ async function executeStep(ctx, step, record) {
       if (!hit) throw new Error(`标签页不存在：${step.label}`);
       ctx.setPage(hit);
       ctx.rebindPump?.(hit);
-      resetConsoleErrors(ctx);
+      await resetConsoleErrors(ctx);
       return;
     }
     case 'closePage': {
@@ -344,10 +346,9 @@ async function executeStep(ctx, step, record) {
       for (let attempt = 1; attempt <= 2; attempt += 1) {
         try {
           await takeScreenshot(ctx, page, {
-            ...(step.path ? { path: step.path } : {}),
-            ...(step.fullPage ? { fullPage: true } : {}),
-            ...(step.clip ? { clip: step.clip } : {}),
-            timeout: step.timeoutMs ?? SCREENSHOT_TIMEOUT_MS,
+            path: step.path,
+            fullPage: step.fullPage,
+            clip: step.clip,
           }, step.timeoutMs ?? SCREENSHOT_TIMEOUT_MS);
           return;
         } catch (error) {
@@ -440,7 +441,7 @@ async function executeStep(ctx, step, record) {
         if (fresh) {
           ctx.setPage(fresh);
           ctx.rebindPump?.(fresh);
-          resetConsoleErrors(ctx);
+          await resetConsoleErrors(ctx);
           record.popup = { label: fresh.label };
           return;
         }
@@ -756,7 +757,7 @@ async function executeStep(ctx, step, record) {
         }
         return;
       }
-      const r = await runAssertion(page, step, { pump: ctx.pump });
+      const r = await runAssertion(page, step, { pump: ctx.pump, pageEpoch: ctx.pageEpoch });
       record.assertion = { kind: step.assert.kind, expected: step.assert.expected, actual: r.actual };
       return;
     }
@@ -1118,11 +1119,7 @@ async function runVisualAssertion(ctx, step, record) {
   let png = null;
   for (let attempt = 1; attempt <= 2; attempt += 1) {
     try {
-      png = await takeScreenshot(ctx, page, {
-        ...(a.clip ? { clip: a.clip } : {}),
-        ...(a.fullPage ? { fullPage: true } : {}),
-        timeout: SCREENSHOT_TIMEOUT_MS,
-      });
+      png = await takeScreenshot(ctx, page, { clip: a.clip, fullPage: a.fullPage });
       break;
     } catch (error) {
       if (attempt === 2) {
@@ -1247,8 +1244,11 @@ async function waitForHealthy(page, step, ctx) {
     if (captureConsole) {
       if (ctx?.pump) await ctx.pump.flush();
       const events = ctx?.pump ? ctx.pump.snapshot('console') : await page.events().catch(() => []);
+      const epoch = ctx?.pageEpoch ?? 0;
       const fresh = events
         .filter((e) => e.method === 'Runtime.consoleAPICalled' && e.params?.type === 'error')
+        // 只认本页代际之后收到的事件（_receivedAt 由事件泵写入）
+        .filter((e) => !e._receivedAt || e._receivedAt >= epoch)
         .map((e) => (e.params?.args ?? []).map((a) => a.value ?? a.description ?? '').join(' '));
       if (ctx) ctx.consoleErrors.push(...fresh);
       const pool = ctx ? ctx.consoleErrors : fresh;
@@ -1272,10 +1272,21 @@ async function waitForHealthy(page, step, ctx) {
 
 /* ------------------------------------------------------------------ 证据与分类 */
 
-const SCREENSHOT_TIMEOUT_MS = 5000;
+export const SCREENSHOT_TIMEOUT_MS = 5000;
 
-/** 截图统一入口：5s 超时；一旦超时，本批后续截图直接失败（避免每步 30s） */
-async function takeScreenshot(ctx, page, options = {}, timeoutMs = SCREENSHOT_TIMEOUT_MS) {
+/** ego 的 screenshot 只接受这些字段；传 timeout 会在参数校验阶段直接报错 */
+const SCREENSHOT_OPTION_KEYS = ['path', 'fullPage', 'clip', 'scale', 'raw'];
+
+export function screenshotOptions(input = {}) {
+  const out = {};
+  for (const key of SCREENSHOT_OPTION_KEYS) {
+    if (input[key] !== undefined) out[key] = input[key];
+  }
+  return out;
+}
+
+/** 截图统一入口：5s race 兜底；一旦真实超时，本批后续截图直接失败 */
+export async function takeScreenshot(ctx, page, options = {}, timeoutMs = SCREENSHOT_TIMEOUT_MS) {
   if (ctx.screenshotUnavailable) {
     const err = new Error(`截图不可用：${ctx.screenshotUnavailableReason ?? '先前已超时'}`);
     err.code = 'SCREENSHOT_UNAVAILABLE';
@@ -1284,20 +1295,26 @@ async function takeScreenshot(ctx, page, options = {}, timeoutMs = SCREENSHOT_TI
   let timer = null;
   try {
     return await Promise.race([
-      page.screenshot(options),
+      page.screenshot(screenshotOptions(options)),
       new Promise((_, reject) => {
         timer = setTimeout(() => {
           const err = new Error(`截图超时（${timeoutMs}ms）：ego 窗口可能未显示（issue #620）`);
           err.code = 'TIMEOUT';
+          err.__nlScreenshotTimeout = true;
           reject(err);
         }, timeoutMs);
         if (typeof timer.unref === 'function') timer.unref();
       }),
     ]);
   } catch (error) {
-    if (error?.code === 'TIMEOUT' || /timed out|timeout/i.test(String(error?.message ?? error))) {
+    const message = String(error?.message ?? error);
+    // 参数错误（unknown option）不是窗口不可见，不能污染会话记忆
+    const invalidOption = /unknown option|received unknown|invalid option/i.test(message);
+    const hung = error?.__nlScreenshotTimeout === true
+      || (/timed out|timeout exceeded|captureScreenshot|screenshot.*hang/i.test(message) && !invalidOption);
+    if (!invalidOption && hung) {
       ctx.screenshotUnavailable = true;
-      ctx.screenshotUnavailableReason = String(error?.message ?? error).slice(0, 200);
+      ctx.screenshotUnavailableReason = message.slice(0, 200);
     }
     throw error;
   } finally {
@@ -1360,10 +1377,7 @@ async function captureEvidenceScreenshot(ctx) {
   const targetPath = dir ? path.join(dir, `screenshot-${sanitizeName(ctx.currentStepId ?? 'step')}.png`) : null;
   for (let attempt = 1; attempt <= 2; attempt += 1) {
     try {
-      const out = await takeScreenshot(ctx, page, {
-        ...(targetPath ? { path: targetPath } : {}),
-        timeout: SCREENSHOT_TIMEOUT_MS,
-      });
+      const out = await takeScreenshot(ctx, page, { path: targetPath ?? undefined });
       if (typeof out === 'string' && fs.existsSync(out)) return { path: out, bytes: fs.statSync(out).size };
       return { inline: true };
     } catch {
@@ -1458,10 +1472,16 @@ function sanitizeName(name) {
   return String(name).replace(/[^\w一-龥-]+/g, '-').slice(0, 40) || 'step';
 }
 
-/** 导航/切页后清空上一页的 console 错误（避免跨页污染 FRONTEND_MODULE_ERROR） */
-function resetConsoleErrors(ctx) {
+/**
+ * 导航/切页前重置 console 基线。
+ * 关键：先 flush 把上一页尚未 drain 的事件排空，再清空并推进 pageEpoch；
+ * 仅清缓冲（旧实现）会与 120ms 的泵周期竞态，导致旧页错误漏进新页。
+ */
+async function resetConsoleErrors(ctx) {
+  try { await ctx.pump?.flush(); } catch {}
   ctx.consoleErrors.length = 0;
   ctx.pump?.clear('console');
+  ctx.pageEpoch = Date.now();
 }
 
 /** check / uncheck：先读状态，必要时再点；点完必须校验状态 */

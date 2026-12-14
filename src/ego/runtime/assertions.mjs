@@ -210,7 +210,11 @@ async function readConsole(page, assertion, deps = {}) {
       // 毫秒时间戳：优先泵内接收时间；无泵时按「刚收到」处理
       ts: Number(e._receivedAt ?? (e.params?.timestamp ? e.params.timestamp * 1000 : Date.now())),
     }));
-  const timed = messages.filter((m) => inTimeWindow(m.ts, assertion));
+  const hasWindow = assertion.withinMs !== undefined || Boolean(assertion.since);
+  const timed = hasWindow
+    ? messages.filter((m) => inTimeWindow(m.ts, assertion))
+    // 无显式时间窗：只统计当前页面代际之后的 console（避免上一页错误跨导航污染）
+    : messages.filter((m) => !deps?.pageEpoch || !m.ts || m.ts >= deps.pageEpoch);
   if (assertion.kind === 'noConsoleErrors') {
     const errors = timed.filter((m) => m.type === 'error');
     return errors.length === 0;

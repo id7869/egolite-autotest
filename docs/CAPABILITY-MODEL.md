@@ -5,9 +5,9 @@
 > 原则：**动作/断言/机制按通用需求定义；具体用例只使用其中的子集。**
 
 **当前实现（`node src/cli.mjs capabilities`）**：动作 **80** 个 / 断言 **30** 个 / 定位族 **12** 个 / 12 个动作分组。
-**通用回归**：`node scripts/generic-regression.mjs` → 90 步（89 通过 + 1 项预期软失败）。
+**通用回归**：`node scripts/generic-regression.mjs` → 93 步（92 通过 + 1 项预期软失败）。
 **套件回归**：`node src/cli.mjs suite tests/fixtures/suite.json` → 3 测试 / 5 行（含数据驱动）全过。
-**单测**：105 项。
+**单测**：108 项。
 
 ---
 
@@ -295,7 +295,7 @@ R4 坐标兜底（截图/视觉，规划中）
 **通用回归**（不依赖业务系统）：
 
 ```bash
-# 90 步能力回归
+# 93 步能力回归
 node scripts/generic-regression.mjs
 
 # 套件（含数据驱动 3 行 + 报告）
