@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Extension Noise</title>
+<style>body{font-family:sans-serif;padding:16px}</style></head>
+<body>
+  <button id="onlyFetch" type="button" role="button">Only Fetch</button>
+  <button id="kbOnly" type="button" role="button">Keyboard Only</button>
+  <div id="out">idle</div>
+  <script>
+    window.__pings = 0;
+    window.__kbClicks = 0;
+    document.getElementById('onlyFetch').addEventListener('click', () => {
+      window.__pings += 1;
+      fetch('/data/customers.csv?ping=' + window.__pings).catch(() => undefined);
+    });
+    document.getElementById('kbOnly').addEventListener('click', () => { window.__kbClicks += 1; });
+    document.getElementById('kbOnly').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') document.getElementById('out').textContent = 'kb-fired';
+    });
+
+    // 模拟浏览器扩展（Immersive Translate 类）：注入自定义标签 + 周期性改 html data-*
+    const inject = () => {
+      if (!document.querySelector('immersive-translate-popup')) {
+        const el = document.createElement('immersive-translate-popup');
+        el.id = 'immersive-translate-popup';
+        el.className = 'immersive-translate-popup';
+        document.body.appendChild(el);
+      }
+      document.documentElement.setAttribute('data-immersive-translate-page-theme', String(Date.now()));
+    };
+    inject();
+    setInterval(inject, 250);
+  </script>
+</body>
+</html>

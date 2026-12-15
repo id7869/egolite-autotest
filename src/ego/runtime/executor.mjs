@@ -1342,17 +1342,33 @@ async function beginEffectProbe(ctx, page, selector, windowMs, target) {
       selector: sel,
       dom: Boolean(sel),
     };
-    // 浏览器扩展/注入脚本会在交互后插入 crx-* 根节点；不能算作目标点击生效
-    const isExtNode = (n) => {
-      if (!n || n.nodeType !== 1) return false;
-      const id = String(n.id || '');
-      const cls = String(n.className || '');
-      return /^crx[-_]/i.test(id) || /extension/i.test(id) || /^crx[-_]/i.test(cls) || /extension/i.test(cls);
+    // 浏览器扩展/注入脚本会在交互后插入节点或改 html data-*；不能算作目标点击生效。
+    // 覆盖 crx-*、extension、immersive-translate 等常见注入特征（含自定义标签）。
+    const EXT_NAME = /(crx[-_]|extension|immersive[-_]?translate|translate[-_]?popup)/i;
+    const nameOf = (n) => n && n.nodeType === 1
+      ? `${n.id || ''} ${String(n.className || '')} ${n.tagName || ''}`
+      : '';
+    const isExtNode = (n) => Boolean(n && n.nodeType === 1 && EXT_NAME.test(nameOf(n)));
+    const isWithinExt = (n) => {
+      let el = n && n.nodeType === 1 ? n : n?.parentElement;
+      let depth = 0;
+      while (el && depth < 6) {
+        if (isExtNode(el)) return true;
+        el = el.parentElement;
+        depth += 1;
+      }
+      return false;
     };
+    const isExtAttr = (m) => m.type === 'attributes' && (EXT_NAME.test(String(m.attributeName || '')) || isExtNode(m.target));
     const relevant = (m) => {
-      if (isExtNode(m.target)) return false;
-      if (m.type === 'childList' && m.addedNodes && m.addedNodes.length > 0) {
-        return [...m.addedNodes].some((n) => !isExtNode(n));
+      if (isExtNode(m.target) || isExtAttr(m)) return false;
+      if (m.type === 'childList') {
+        const nodes = [...(m.addedNodes ?? []), ...(m.removedNodes ?? [])];
+        if (nodes.length === 0) return true;
+        // 文本节点没有 id/class：按父节点是否属于扩展判断
+        return nodes.some((n) => (n.nodeType === 1
+          ? (!isExtNode(n) && !isWithinExt(n))
+          : !isWithinExt(m.target)));
       }
       return true;
     };

@@ -209,6 +209,21 @@ try {
     check(`iframe ${tag} 下 R1 点中目标且不误点相邻`, hit && m.get('x3')?.result?.danger === 0 && (m.get('x2')?.escalation ?? []).some((e) => e.round === 'R1'), JSON.stringify({ result: m.get('x3')?.result ?? null, escalation: m.get('x2')?.escalation }));
   }
 
+  // 扩展注入噪声（immersive-translate）：刚加载页面上的纯 fetch/键盘-only 点击不得假绿
+  const extRun = await executeSteps(
+    [
+      { id: 'q1', action: 'goto', url: `${base}/extension.html` },
+      { id: 'q2', action: 'click', target: { by: 'role', role: 'button', name: 'Only Fetch' } },
+      { id: 'q3', action: 'evaluate', expression: '() => ({ pings: window.__pings || 0 })' },
+      { id: 'q4', action: 'click', target: { by: 'role', role: 'button', name: 'Keyboard Only' } },
+      { id: 'q5', action: 'evaluate', expression: '() => ({ out: document.getElementById("out")?.textContent })' },
+    ],
+    { spaceName: `nl-native-ext-${Date.now()}`, finish: true, stopOnFailure: false, timeoutMs: 60000 },
+  );
+  const extSteps = new Map((extRun.data?.steps ?? []).map((x) => [x.id, x]));
+  check('扩展注入下纯 fetch 点击不假绿', extSteps.get('q2')?.status === 'failed' && extSteps.get('q2')?.error?.category === 'ACTION_NO_EFFECT' && extSteps.get('q3')?.result?.pings >= 1, JSON.stringify({ status: extSteps.get('q2')?.status, cat: extSteps.get('q2')?.error?.category, pings: extSteps.get('q3')?.result?.pings }));
+  check('扩展注入下键盘-only 走 R3 生效', extSteps.get('q4')?.status === 'passed' && extSteps.get('q5')?.result?.out === 'kb-fired' && (extSteps.get('q4')?.escalation ?? []).some((e) => e.round === 'R3' && e.result === 'ok'), JSON.stringify({ escalation: extSteps.get('q4')?.escalation, out: extSteps.get('q5')?.result?.out }));
+
   // blocked-only（真实执行器）：整批依赖未知 id → blockedCount=1 且 failed=true
   const blockedRun = await executeSteps(
     [{ id: 'bo1', action: 'reload', dependsOn: ['does_not_exist'] }],
