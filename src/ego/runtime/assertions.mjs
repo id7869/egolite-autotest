@@ -47,11 +47,18 @@ export async function runAssertion(page, step, deps = {}) {
   if (lastError) {
     throw new AssertionError(`断言取值失败 [${kind}]：${lastError.message}`, { kind, expected, cause: lastError.message });
   }
-  throw new AssertionError(`断言失败 [${kind}] expected=${JSON.stringify(expected)} actual=${JSON.stringify(actual)}`, {
+  const err = new AssertionError(`断言失败 [${kind}] expected=${JSON.stringify(expected)} actual=${JSON.stringify(actual)}`, {
     kind,
     expected,
     actual,
   });
+  // 业务类断言失败：附带最近相关请求/响应摘要，作为可交付证据（只读，不改变断言语义）
+  if (kind === 'noBusinessError' || kind === 'businessMessage') {
+    try {
+      err.evidence = { network: await readBusinessEvidence(page, { maxEntries: 3 }, deps) };
+    } catch {}
+  }
+  throw err;
 }
 
 async function readActual(page, step, assertion, deps = {}) {
@@ -83,6 +90,16 @@ async function readActual(page, step, assertion, deps = {}) {
   }
   if (kind === 'row') {
     return readRowCell(page, step.target, assertion);
+  }
+  if (kind === 'tableCell' || kind === 'rowByKey') {
+    const css = await resolveCss(page, step.target, { includeHidden: true });
+    return readTableRow(page, css, assertion);
+  }
+  if (kind === 'tabActive') {
+    return readActiveTab(page);
+  }
+  if (kind === 'businessErrorEvidence') {
+    return readBusinessEvidence(page, assertion, deps);
   }
 
   const css = await resolveCss(page, step.target, { includeHidden });
@@ -165,6 +182,88 @@ async function readRowCell(page, target, assertion) {
     '(find, a) => { const el = find(a.raw); const row = el && el.closest("tr"); if (!row) return null; const cells = Array.from(row.cells).map((td) => (td.innerText || td.textContent || "").replace(/\\s+/g, " ").trim()); if (typeof a.column === "number") return cells[a.column] !== undefined ? cells[a.column] : null; const idx = cells.indexOf(a.column); return idx >= 0 ? cells[idx] : null; }',
     { raw: css, column: assertion.column },
   );
+}
+
+/**
+ * 表格 DSL：按表头名定位列、按多列键定位行，返回目标单元格文本（tableCell）
+ * 或整行文本（rowByKey）。兼容 vxe 固定列（同一 rowid 多个 tr 副本）：按 rowid 去重。
+ */
+async function readTableRow(page, css, assertion) {
+  const source = `(find, a) => {
+      const norm = (s) => String(s ?? "").replace(/\\s+/g, " ").trim();
+      const el = find(a.raw);
+      const scope = el ? (el.closest("table") ?? el) : document;
+      const tables = el && el.tagName === "TABLE" ? [el] : [...scope.querySelectorAll("table")];
+      const table = tables[0] ?? scope;
+      const headers = [...table.querySelectorAll("thead th")].map((th) => norm(th.textContent));
+      const colIndex = (name) => {
+        if (typeof name === "number") return name;
+        const i = headers.findIndex((h) => h === name || h.includes(name));
+        return i;
+      };
+      const rows = [...table.querySelectorAll("tbody tr, tr")].filter((tr) => tr.cells && tr.cells.length > 0);
+      const seen = new Set();
+      const unique = [];
+      for (const tr of rows) {
+        const id = tr.getAttribute("rowid");
+        if (id) { if (seen.has(id)) continue; seen.add(id); }
+        unique.push(tr);
+      }
+      const key = a.rowKey ?? null;
+      const matches = (tr) => {
+        if (!key) return true;
+        const cells = [...tr.cells].map((td) => norm(td.textContent));
+        return Object.entries(key).every(([k, v]) => {
+          const idx = colIndex(k);
+          return idx >= 0 && cells[idx] !== undefined && cells[idx].includes(String(v));
+        });
+      };
+      const hit = unique.find(matches);
+      if (!hit) return null;
+      if (a.kind === "rowByKey") return norm(hit.textContent);
+      const idx = colIndex(a.column);
+      if (idx < 0) return null;
+      const cell = hit.cells[idx];
+      return cell ? norm(cell.textContent) : null;
+    }`;
+  return withQuery(page, source, { raw: css, kind: assertion.kind, column: assertion.column, rowKey: assertion.rowKey ?? null });
+}
+
+/** 当前活动标签标题（aria-selected=true 的 tab） */
+async function readActiveTab(page) {
+  return page.evaluate(() => {
+    const tabs = [...document.querySelectorAll('[role="tab"]')];
+    const active = tabs.find((t) => t.getAttribute('aria-selected') === 'true')
+      ?? tabs.find((t) => /is-active/.test(t.className || ''));
+    return active ? (active.innerText || active.textContent || '').replace(/\s+/g, ' ').trim() : null;
+  });
+}
+
+/**
+ * 业务证据断言：返回最近相关请求/响应的摘要文本，供 contains 断言；
+ * 失败时执行器会把该摘要作为 evidence 附带。
+ */
+async function readBusinessEvidence(page, assertion, deps = {}) {
+  if (deps?.pump) await deps.pump.flush();
+  const events = deps?.pump ? deps.pump.snapshot('network') : await page.events();
+  const pattern = assertion.pattern ? new RegExp(assertion.pattern) : null;
+  const maxEntries = assertion.maxEntries ?? 5;
+  const responses = events
+    .filter((e) => e.method === 'Network.responseReceived')
+    .filter((e) => !pattern || pattern.test(e.params?.response?.url ?? ''))
+    .slice(-maxEntries);
+  const parts = [];
+  for (const hit of responses) {
+    const url = hit.params?.response?.url ?? '';
+    const status = hit.params?.response?.status ?? '';
+    let body = '';
+    try {
+      const r = await page.cdp('Network.getResponseBody', { requestId: hit.params.requestId });
+      body = String(r?.body ?? '').slice(0, 2000);
+    } catch {}
+    parts.push(`${status} ${url} ${body}`.trim());
+  }
+  return parts.join('\n');
 }
 
 async function readNetwork(page, assertion, deps = {}) {
@@ -296,6 +395,10 @@ function compare(kind, actual, expected, assertion) {
     case 'businessMessage':
     case 'consoleContains':
     case 'responseBody':
+    case 'tableCell':
+    case 'rowByKey':
+    case 'tabActive':
+    case 'businessErrorEvidence':
       return String(actual ?? '').includes(String(expected ?? ''));
     case 'url':
     case 'title':

@@ -75,10 +75,17 @@ export const ACTIONS = {
 
   // ---------------------------------------------------------------- 页面
   newPage: { group: 'page', ego: 'task.newPage', requires: [], optional: ['label'] },
-  switchPage: { group: 'page', ego: 'task.pages', requires: ['label'] },
+  switchPage: { group: 'page', ego: 'task.pages / task.tabs', requires: [], optional: ['label', 'active', 'url'] },
   closePage: { group: 'page', ego: 'page.close', requires: [], optional: ['label'] },
+  /** 列出全部标签（含未管理）：label/active/openedBy/title/url */
+  tabs: { group: 'page', ego: 'task.tabs', requires: [] },
+  /** 接管一个未管理/用户来源标签（按 label 或 active 匹配） */
+  adopt: { group: 'page', ego: 'task.adopt', requires: [], optional: ['label', 'active'] },
+  /** 把 agent 创建的标签交还用户（不关闭） */
+  release: { group: 'page', ego: 'task.release', requires: ['label'] },
   screenshot: { group: 'page', ego: 'page.screenshot', requires: [], optional: ['path', 'fullPage', 'clip'] },
-  snapshot: { group: 'page', ego: 'page.snapshot', requires: [], optional: ['scope'] },
+  snapshot: { group: 'page', ego: 'page.snapshot', requires: [], optional: ['scope', 'root'] },
+  info: { group: 'page', ego: 'page.info', requires: [] },
   pdf: { group: 'page', ego: 'CDP Page.printToPDF', requires: [], optional: ['path'] },
   mhtml: { group: 'page', ego: 'CDP Page.captureSnapshot', requires: [], optional: ['path'] },
 
@@ -127,6 +134,13 @@ export const ACTIONS = {
 
   // ---------------------------------------------------------------- 代码与人机
   evaluate: { group: 'code', ego: 'page.evaluate', requires: ['expression'], optional: ['argument'] },
+  /** 页面内认证 fetch（同源 cookie/CORS）；用于数据准备/清理、业务证据、身份校验 */
+  fetch: {
+    group: 'code',
+    ego: 'page.fetch',
+    requires: ['url'],
+    optional: ['method', 'headers', 'body', 'timeoutMs', 'saveAs', 'expectStatus', 'maxBodyBytes'],
+  },
   handoff: { group: 'code', ego: 'task.handOff', requires: [], optional: ['reason', 'timeoutMs'] },
   waitForControl: { group: 'code', ego: 'task.waitForControl', requires: [], optional: ['timeoutMs'] },
 

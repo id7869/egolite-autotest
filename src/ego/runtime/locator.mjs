@@ -80,7 +80,18 @@ function cssEscapeString(value) {
 
 async function resolveCandidate(page, candidate, options = {}) {
   const by = candidate.by;
+  // ref：ego snapshot ref（"@21" / "ref=21"）直接交给原生动作，不做页面内匹配
+  if (candidate.ref !== undefined && (by === undefined || by === 'ref')) {
+    const raw = String(candidate.ref).trim();
+    const value = raw.startsWith('@') || raw.startsWith('ref=') ? raw : `@${raw}`;
+    return { selector: value, kind: 'ref' };
+  }
   switch (by) {
+    case 'ref': {
+      const raw = String(candidate.ref ?? candidate.value ?? '').trim();
+      const value = raw.startsWith('@') || raw.startsWith('ref=') ? raw : `@${raw}`;
+      return { selector: value, kind: 'ref' };
+    }
     case 'css':
       return { selector: `loc=css:${candidate.selector}`, css: candidate.selector, kind: 'css' };
     case 'href':
@@ -211,6 +222,10 @@ async function resolveInFrame(page, candidate) {
 
 async function resolveRole(page, candidate) {
   if (!candidate.role) throw new LocatorError('LOCATOR_INVALID', 'role 定位缺少 role');
+  // hasText / nth 需要页面内过滤，走 mark 通道（原生 loc=role 不支持文本子串组合）
+  if (candidate.hasText !== undefined || typeof candidate.nth === 'number') {
+    return resolveByMark(page, { ...candidate, by: 'role' }, {});
+  }
   if (candidate.name === undefined) {
     return { selector: `loc=role:${candidate.role}`, kind: 'role' };
   }

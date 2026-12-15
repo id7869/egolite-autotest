@@ -13,6 +13,9 @@
  *   node api.mjs session-steps <id> <steps.json>
  *   node api.mjs session-finish <id>
  *   node api.mjs session-cancel <id>
+ *   node api.mjs session-resume <id>
+ *   node api.mjs session-takeover <id>
+ *   node api.mjs session-keep-pages <id> '[labels...]'
  *   node api.mjs session-artifacts <id>
  *   node api.mjs session-plan <id>
  *   node api.mjs promote <caseId> <plan.json>
@@ -67,6 +70,9 @@ const handlers = {
   'session-steps': () => call('POST', `/api/sessions/${encodeURIComponent(args[0])}/steps`, { steps: readSteps(args[1]) }),
   'session-finish': () => call('POST', `/api/sessions/${encodeURIComponent(args[0])}/finish`, {}),
   'session-cancel': () => call('POST', `/api/sessions/${encodeURIComponent(args[0])}/cancel`, {}),
+  'session-resume': () => call('POST', `/api/sessions/${encodeURIComponent(args[0])}/resume`, {}),
+  'session-takeover': () => call('POST', `/api/sessions/${encodeURIComponent(args[0])}/takeover`, {}),
+  'session-keep-pages': () => call('POST', `/api/sessions/${encodeURIComponent(args[0])}/keep-pages`, { pages: JSON.parse(args[1] ?? '[]') }),
   'session-artifacts': () => call('GET', `/api/sessions/${encodeURIComponent(args[0])}/artifacts`),
   'session-plan': () => call('GET', `/api/sessions/${encodeURIComponent(args[0])}/plan`),
   promote: () => call('POST', `/api/cases/${encodeURIComponent(args[0])}/promote`, { steps: readSteps(args[1]) }),

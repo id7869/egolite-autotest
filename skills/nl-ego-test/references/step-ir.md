@@ -2,7 +2,7 @@
 
 > 本文件由 `node scripts/gen-skill-reference.mjs` 从 `src/core/actions.mjs` 与 `src/core/assertions.mjs` 生成，请勿手改。
 
-动作 **80** 个 · 断言 **30** 个。
+动作 **85** 个 · 断言 **34** 个。
 
 ## 动作
 
@@ -64,10 +64,14 @@
 | 动作 | 必填 | 可选 | ego 承载 |
 |---|---|---|---|
 | `newPage` | — | label | `task.newPage` |
-| `switchPage` | label | — | `task.pages` |
+| `switchPage` | — | label, active, url | `task.pages / task.tabs` |
 | `closePage` | — | label | `page.close` |
+| `tabs` | — | — | `task.tabs` |
+| `adopt` | — | label, active | `task.adopt` |
+| `release` | label | — | `task.release` |
 | `screenshot` | — | path, fullPage, clip | `page.screenshot` |
-| `snapshot` | — | scope | `page.snapshot` |
+| `snapshot` | — | scope, root | `page.snapshot` |
+| `info` | — | — | `page.info` |
 | `pdf` | — | path | `CDP Page.printToPDF` |
 | `mhtml` | — | path | `CDP Page.captureSnapshot` |
 
@@ -134,6 +138,7 @@
 | 动作 | 必填 | 可选 | ego 承载 |
 |---|---|---|---|
 | `evaluate` | expression | argument | `page.evaluate` |
+| `fetch` | url | method, headers, body, timeoutMs, saveAs, expectStatus, maxBodyBytes | `page.fetch` |
 | `handoff` | — | reason, timeoutMs | `task.handOff` |
 | `waitForControl` | — | timeoutMs | `task.waitForControl` |
 
@@ -194,6 +199,7 @@
 |---|---|---|---|
 | `url` | 否 | string | — |
 | `title` | 否 | string | — |
+| `tabActive` | 否 | string | — |
 
 ### 表格（table）
 
@@ -201,6 +207,8 @@
 |---|---|---|---|
 | `row` | 是 | string | — |
 | `rowCount` | 是 | number | — |
+| `tableCell` | 是 | string | column, rowKey, keyColumn, exact |
+| `rowByKey` | 是 | string | rowKey, exact |
 
 ### 网络（network）
 
@@ -223,6 +231,7 @@
 |---|---|---|---|
 | `noBusinessError` | 否 | boolean | — |
 | `businessMessage` | 否 | string | — |
+| `businessErrorEvidence` | 否 | string | pattern, maxEntries |
 
 ### 视觉（visual）
 

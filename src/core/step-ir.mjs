@@ -62,6 +62,16 @@ export function validateStep(step) {
         if (kind === 'row' && step.assert.column === undefined) {
           push('ASSERT_FIELD_REQUIRED', 'row 断言需要 column', 'assert.column');
         }
+        if (kind === 'tableCell' && step.assert.column === undefined) {
+          push('ASSERT_FIELD_REQUIRED', 'tableCell 断言需要 column（表头名或列索引）', 'assert.column');
+        }
+        if (kind === 'rowByKey' && step.assert.rowKey === undefined) {
+          push('ASSERT_FIELD_REQUIRED', 'rowByKey 断言需要 rowKey', 'assert.rowKey');
+        }
+        if ((kind === 'tableCell' || kind === 'rowByKey') && step.assert.rowKey !== undefined
+          && typeof step.assert.rowKey !== 'object') {
+          push('ASSERT_FIELD_INVALID', `${kind}.rowKey 必须是对象（列名→值）`, 'assert.rowKey');
+        }
         if (kind === 'predicate' && !step.assert.expression) {
           push('ASSERT_FIELD_REQUIRED', 'predicate 断言需要 expression', 'assert.expression');
         }
@@ -105,6 +115,12 @@ export function validateStep(step) {
   if (step.files !== undefined && (!Array.isArray(step.files) || step.files.length === 0)) {
     push('ACTION_FIELD_INVALID', 'files 必须是非空数组', 'files');
   }
+  if (step.dependsOn !== undefined && (!Array.isArray(step.dependsOn) || step.dependsOn.some((d) => typeof d !== 'string'))) {
+    push('ACTION_FIELD_INVALID', 'dependsOn 必须是步骤 id 字符串数组', 'dependsOn');
+  }
+  if (step.expectation !== undefined && typeof step.expectation !== 'string' && typeof step.expectation !== 'number') {
+    push('ACTION_FIELD_INVALID', 'expectation 必须是预期文本或索引', 'expectation');
+  }
   if (step.target && !isValidTarget(step.target)) {
     push('TARGET_INVALID', 'target 形状不合法（需要 by，或 candidates 数组）', 'target');
   }
@@ -117,6 +133,8 @@ export function validateStep(step) {
 export function isValidTarget(target) {
   if (!target || typeof target !== 'object') return false;
   if (Array.isArray(target.candidates)) return target.candidates.every(isValidTarget);
+  // ref 是合法的独立定位方式（ego snapshot ref，如 "@21" / "ref=21"）
+  if (typeof target.ref === 'string' && target.ref.trim().length > 0) return true;
   return typeof target.by === 'string' && target.by.length > 0;
 }
 

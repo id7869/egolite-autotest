@@ -26,15 +26,14 @@
 
 ## 恢复
 
-用户确认后，**新进程**按同一 `spaceName` 重新附着，并调用 `takeOverTaskSpace`：
+用户确认后，通过框架 API 收回控制权（内部调用 ego 原生 `takeOverTaskSpace`）：
 
-```js
-const t = await takeOverTaskSpace(spaceId);
-const p = (await t.pages())[0] ?? t.page("p1");
-// 继续后续步骤
+```bash
+node skills/nl-ego-test/scripts/api.mjs session-takeover sess_xxx
+# 之后继续提交步骤；takeover 会自动重附着原 Space
 ```
 
-框架后续会提供 `waitForControl` 动作以在脚本内阻塞等待。
+若服务重启过，先 `session-resume sess_xxx` 再继续；`takeover` 同样可续跑。
 
 ## 纪律
 

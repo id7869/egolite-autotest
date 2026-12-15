@@ -32,6 +32,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { buildPlan } from '../core/plan.mjs';
 import { validateSteps, capabilitySummary } from '../core/step-ir.mjs';
+import { collectSecrets, redactSecrets } from '../core/secrets.mjs';
 import { SessionManager, SessionError } from './sessions.mjs';
 import { resolveEgoBrowser } from '../ego/session.mjs';
 
@@ -219,6 +220,9 @@ function matchRoute(method, pathname) {
     ['POST', /^\/api\/sessions\/([^/]+)\/steps$/, sessionSteps],
     ['POST', /^\/api\/sessions\/([^/]+)\/finish$/, sessionFinish],
     ['POST', /^\/api\/sessions\/([^/]+)\/cancel$/, sessionCancel],
+    ['POST', /^\/api\/sessions\/([^/]+)\/resume$/, sessionResume],
+    ['POST', /^\/api\/sessions\/([^/]+)\/takeover$/, sessionTakeover],
+    ['POST', /^\/api\/sessions\/([^/]+)\/keep-pages$/, sessionKeepPages],
     ['GET', /^\/api\/sessions\/([^/]+)\/artifacts$/, sessionArtifacts],
     ['GET', /^\/api\/sessions\/([^/]+)\/plan$/, sessionPlan],
     ['POST', /^\/api\/workspace\/scan$/, workspaceScan],
@@ -297,32 +301,43 @@ async function promoteCase({ registry, params, body }) {
   if (!check.ok) {
     return { status: 422, body: { error: { code: 'STEPS_INVALID', message: 'StepIR 校验失败' }, issues: check.issues } };
   }
+  // 固化前脱敏：把已解析的凭据值回填为 {{secret:NAME}}（若有提供 secrets）
+  const secrets = collectSecrets(body?.secrets ?? {}, { file: body?.secretsFile });
+  const safeSteps = Object.keys(secrets).length > 0 ? redactSecrets(steps, secrets) : steps;
   // 固化到用例同目录：<case>.plan.json（可重放计划）
   const planPath = entry.absPath.replace(/\.md$/i, '.plan.json');
   const plan = {
-    version: 'nl-ego-plan/1',
+    version: 'nl-ego-plan/2',
     caseId: entry.id,
     casePath: entry.relPath,
     name: body?.name ?? path.basename(entry.absPath, '.md'),
     generatedAt: new Date().toISOString(),
-    steps,
+    // 计划元数据：便于重放前检查环境/定位/缺陷
+    ...(body?.meta ? { meta: body.meta } : {}),
+    steps: safeSteps,
   };
   fs.writeFileSync(planPath, JSON.stringify(plan, null, 2), 'utf8');
   return { body: { ok: true, planPath, caseId: entry.id } };
 }
 
-async function createSession({ sessions, registry, body }) {
+async function createSession({ sessions, registry, body, workspaceRoot }) {
   // 支持 caseId（方案 §7.2）或 casePath
   let casePath = body?.casePath ?? null;
+  let expectations = [];
   if (!casePath && body?.caseId) {
     const entry = registry.get(body.caseId);
     if (!entry) throw new SessionError('CASE_NOT_FOUND', `用例不存在：${body.caseId}`);
     casePath = entry.relPath;
+    try {
+      const plan = buildPlan(entry.absPath, undefined, { workspaceRoot });
+      expectations = plan.expectations ?? [];
+    } catch {}
   }
   const created = sessions.create({
     casePath,
     spaceName: body?.spaceName ?? null,
     options: body?.options ?? {},
+    expectations,
   });
   // 方案 §7.2：建会话响应要返回真实 spaceId/page → 立即初始化 Space
   const view = await sessions.start(created.id);
@@ -360,6 +375,18 @@ async function sessionFinish({ sessions, params }) {
 
 async function sessionCancel({ sessions, params }) {
   return { body: await sessions.cancel(params[0]) };
+}
+
+async function sessionResume({ sessions, params }) {
+  return { body: await sessions.resume(params[0]) };
+}
+
+async function sessionTakeover({ sessions, params }) {
+  return { body: await sessions.takeover(params[0]) };
+}
+
+async function sessionKeepPages({ sessions, params, body }) {
+  return { body: sessions.setKeepPages(params[0], body?.pages ?? []) };
 }
 
 async function sessionPlan({ sessions, params, query }) {

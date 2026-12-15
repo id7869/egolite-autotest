@@ -63,7 +63,69 @@ const STATUS_STYLE = {
   cancelled: { color: '#555', bg: '#eee', label: '取消' },
   'soft-failed': { color: '#8a4b00', bg: '#fff4e5', label: '软失败' },
   retrying: { color: '#8a4b00', bg: '#fff4e5', label: '重试中' },
+  blocked: { color: '#6e40c9', bg: '#f3efff', label: '阻塞' },
+  skipped: { color: '#57606a', bg: '#eef1f4', label: '跳过' },
+  unverified: { color: '#8a4b00', bg: '#fff4e5', label: '未验证' },
 };
+
+/**
+ * 汇总会话级产物：预期覆盖率、阻塞步骤、系统缺陷台账。
+ * 输入为会话包装后的 result（见 sessions.writeRunArtifacts），可选附加 expectations/defects。
+ */
+export function summarizeSession(result) {
+  const steps = (result.results?.[0]?.rows?.[0]?.steps ?? []);
+  const blocked = steps.filter((s) => s.blocked || s.status === 'blocked').map((s) => ({ id: s.id, blockedBy: s.blockedBy ?? null, reason: s.error?.message ?? null }));
+  const defects = [];
+  const seen = new Set();
+  for (const s of steps) {
+    if (s.error?.systemDefect) {
+      const key = `${s.error.category}:${s.error.message ?? ''}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        defects.push({ category: s.error.category, message: s.error.message ?? '', stepIds: [s.id] });
+      } else {
+        const hit = defects.find((d) => `${d.category}:${d.message}` === key);
+        if (hit) hit.stepIds.push(s.id);
+      }
+    }
+  }
+  const expectations = (result.expectations ?? []).map((e) => ({
+    text: typeof e === 'string' ? e : e.text,
+    status: e.status ?? 'unverified',
+    evidence: e.evidence ?? null,
+  }));
+  const verified = expectations.filter((e) => e.status === 'verified').length;
+  return {
+    blocked,
+    defects,
+    expectations,
+    coverage: {
+      total: expectations.length,
+      verified,
+      unverified: expectations.filter((e) => e.status === 'unverified').length,
+      blocked: expectations.filter((e) => e.status === 'blocked').length,
+    },
+  };
+}
+
+function renderSessionSummary(summary) {
+  if (!summary) return '';
+  const parts = [];
+  if (summary.coverage?.total > 0) {
+    const c = summary.coverage;
+    parts.push(`<p class="meta">预期结果覆盖率：${c.verified}/${c.total} 已验证（未验证 ${c.unverified} / 阻塞 ${c.blocked}）</p>`);
+    parts.push('<ul class="meta">' + summary.expectations.map((e) => `<li>${badge(e.status)} ${escapeHtml(e.text)}</li>`).join('') + '</ul>');
+  }
+  if (summary.blocked?.length) {
+    parts.push(`<p class="meta">阻塞步骤：${summary.blocked.map((b) => escapeHtml(b.id) + (b.blockedBy ? `（上游 ${escapeHtml(b.blockedBy)}）` : '')).join('、')}</p>`);
+  }
+  if (summary.defects?.length) {
+    parts.push('<details open><summary>系统缺陷（' + summary.defects.length + '）</summary><ul>' +
+      summary.defects.map((d) => `<li><code>${escapeHtml(d.category)}</code> ${escapeHtml(d.message)} <span class="meta">（步骤 ${escapeHtml(d.stepIds.join(', '))}）</span></li>`).join('') +
+      '</ul></details>');
+  }
+  return parts.join('\n');
+}
 
 function badge(status) {
   const s = STATUS_STYLE[status] ?? STATUS_STYLE.error;
@@ -140,6 +202,7 @@ export function renderHtmlReport(result) {
     · 行 ${result.stats.rows}（通过 ${result.stats.rowPassed} / 失败 ${result.stats.rowFailed} / flaky ${result.stats.flaky}）
     · 耗时 ${formatDuration(result.stats.durationMs)}
     · ${escapeHtml(result.finishedAt)}</p>
+  ${renderSessionSummary(result.sessionSummary)}
   ${rows.join('\n')}
 </body></html>`;
 }

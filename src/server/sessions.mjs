@@ -12,7 +12,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { buildReport, redactEvidenceFiles } from '../core/report.mjs';
+import { buildReport, redactEvidenceFiles, summarizeSession } from '../core/report.mjs';
 
 export const SESSION_STATUSES = ['created', 'running', 'waiting_human', 'finished', 'cancelled', 'error'];
 
@@ -64,7 +64,7 @@ export class SessionManager {
   }
 
   /** 创建会话（不启动浏览器；首次 addSteps 时才真正执行） */
-  create({ casePath = null, spaceName = null, options = {} } = {}) {
+  create({ casePath = null, spaceName = null, options = {}, expectations = [] } = {}) {
     const active = [...this.sessions.values()].filter((s) => ['created', 'running', 'waiting_human'].includes(s.status)).length;
     if (active >= this.maxActiveSessions) {
       throw new SessionError('SESSION_LIMIT', `活跃会话已达上限（${this.maxActiveSessions}），请先 finish/cancel 旧会话`);
@@ -83,15 +83,19 @@ export class SessionManager {
       submittedSteps: [], // 累积的提交步骤（用于录制/固化）
       pending: [],        // 未执行的步骤
       runs: [],           // 每次批次的元信息
+      timeline: { consoleErrors: [], network: [], dialogs: [] }, // 会话级证据时间线（跨批次合并）
       spaceId: null,
       page: null,
       pageAliases: {},
+      activePage: null,     // 当前活动页（alias 或 ego label），批次自动附着
       url: null,
       title: null,
+      expectations: Array.isArray(expectations) ? expectations : [], // 用例预期结果（覆盖率追踪）
       cancelledRequested: false,
       abort: new AbortController(),
       error: null,
       handoff: null,
+      keepPages: [],        // finish 时保留的标签
       dir: path.join(this.runsRoot, id),
     };
     fs.mkdirSync(session.dir, { recursive: true });
@@ -155,11 +159,17 @@ export class SessionManager {
         steps: stored.steps ?? [],
         submittedSteps: stored.submittedSteps ?? [],
         runs: stored.runs ?? [],
+        activePage: stored.activePage ?? null,
+        expectations: stored.expectations ?? [],
+        keepPages: stored.keepPages ?? [],
+        timeline: stored.timeline ?? { consoleErrors: [], network: [], dialogs: [] },
         cancelledRequested: false,
         abort: new AbortController(),
         error: stored.error ?? null,
         handoff: stored.handoff ?? null,
-        status: stored.status === 'finished' || stored.status === 'cancelled' || stored.status === 'error' ? stored.status : 'finished',
+        // 可续跑：落盘会话恢复为可继续状态；只有显式 finish/cancel 才终态
+        status: ['finished', 'cancelled', 'error'].includes(stored.status) ? stored.status : 'created',
+        recovered: true,
       };
       this.sessions.set(id, session);
       return session;
@@ -189,8 +199,17 @@ export class SessionManager {
         : st)),
       runs: session.runs,
       pageAliases: session.pageAliases,
+      activePage: session.activePage ?? null,
+      keepPages: session.keepPages ?? [],
+      expectations: session.expectations ?? [],
+      timelineCounts: {
+        consoleErrors: session.timeline?.consoleErrors?.length ?? 0,
+        network: session.timeline?.network?.length ?? 0,
+        dialogs: session.timeline?.dialogs?.length ?? 0,
+      },
       // created 与「已执行但未收尾」区分（status 语义保持不变，兼容旧客户端）
       executed: session.steps.length > 0,
+      ...(session.recovered ? { recovered: true } : {}),
     };
   }
 
@@ -200,6 +219,70 @@ export class SessionManager {
    */
   async addSteps(id, steps, opts = {}) {
     return this.withLock(id, () => this.#addSteps(id, steps, opts));
+  }
+
+  /**
+   * activePage 自动附着：若会话记录了当前活动页，且本批首个步骤不是显式页面切换，
+   * 则在批次前插入一个 switchPage（不计入 submittedSteps，避免污染录制/固化）。
+   */
+  #withActivePage(session, steps) {
+    const target = session.activePage;
+    if (!target) return steps;
+    const first = steps[0];
+    if (first && (first.action === 'switchPage' || first.action === 'newPage' || first.action === 'adopt')) return steps;
+    // 记录本批显式切换，供批次结束后更新 activePage
+    return [{ id: '__auto_switch__', action: 'switchPage', label: target, auto: true }, ...steps];
+  }
+
+  /** 从一批步骤中推导新的 activePage（newPage/adopt 的 alias，switchPage 的 label） */
+  #deriveActivePage(session, steps) {
+    let next = session.activePage;
+    for (const step of steps) {
+      if (step.action === 'newPage' && step.label) next = step.label;
+      else if (step.action === 'adopt' && step.label) next = step.label;
+      else if (step.action === 'switchPage' && step.label && step.id !== '__auto_switch__') next = step.label;
+    }
+    return next;
+  }
+
+  /** 合并会话级证据时间线（限量保留最近条目，避免 session.json 膨胀） */
+  #mergeTimeline(session, timeline) {
+    if (!timeline) return;
+    const cap = 200;
+    const base = session.timeline ?? { consoleErrors: [], network: [], dialogs: [] };
+    session.timeline = {
+      consoleErrors: [...(base.consoleErrors ?? []), ...(timeline.consoleErrors ?? [])].slice(-cap),
+      network: [...(base.network ?? []), ...(timeline.network ?? [])].slice(-cap),
+      dialogs: [...(base.dialogs ?? []), ...(timeline.dialogs ?? [])].slice(-cap),
+    };
+  }
+
+  /**
+   * 预期结果追踪：断言步骤可带 `expectation`（预期文本/索引/关键词）。
+   * 断言通过 → verified；断言失败 → failed；因上游阻塞未执行 → blocked。
+   * 未带引用的预期保持 unverified。
+   */
+  #trackExpectations(session, steps, batchResults) {
+    if (!session.expectations?.length) return;
+    const byId = new Map((batchResults ?? []).map((r) => [r.id, r]));
+    for (const step of steps) {
+      if (step.action !== 'assert' || step.expectation === undefined) continue;
+      const ref = step.expectation;
+      const idx = typeof ref === 'number'
+        ? ref
+        : session.expectations.findIndex((e) => {
+            const text = typeof e === 'string' ? e : e.text;
+            return typeof text === 'string' && text.includes(String(ref));
+          });
+      if (idx < 0 || idx >= session.expectations.length) continue;
+      const current = session.expectations[idx];
+      const obj = typeof current === 'string' ? { text: current } : { ...current };
+      const result = byId.get(step.id);
+      if (result?.status === 'passed') obj.status = 'verified';
+      else if (result?.status === 'blocked') obj.status = 'blocked';
+      else if (result?.status === 'failed') obj.status = 'failed';
+      session.expectations[idx] = obj;
+    }
   }
 
   async #addSteps(id, steps, { stopOnFailure = true, finish = false } = {}) {
@@ -214,10 +297,13 @@ export class SessionManager {
     session.updatedAt = nowIso();
     this.persist(session);
 
+    // activePage：若会话记录了当前活动页，批次前自动插入 switchPage（避免每批手工切换）
+    const stepsToRun = this.#withActivePage(session, steps);
+
     let result = null;
     let error = null;
     try {
-      result = await this.runner(steps, {
+      result = await this.runner(stepsToRun, {
         spaceName: session.spaceName,
         finish: false,
         stopOnFailure,
@@ -228,6 +314,8 @@ export class SessionManager {
         stepRetries: session.options.stepRetries,
         signal: session.abort.signal,
         pageAliases: session.pageAliases,
+        secrets: session.options.secrets,
+        secretsFile: session.options.secretsFile,
       });
     } catch (e) {
       error = e;
@@ -241,12 +329,19 @@ export class SessionManager {
       return this.view(session);
     }
 
-    // 记录
+    // 记录（submittedSteps 只记录用户提交的步骤，不含自动插入的 switchPage）
     session.submittedSteps.push(...steps);
     const batchResults = result?.data?.steps ?? [];
     session.steps.push(...batchResults);
     session.spaceId = result?.data?.spaceId ?? session.spaceId;
     session.pageAliases = result?.data?.pageAliases ?? session.pageAliases;
+    // 推导活动页（newPage/adopt/switchPage 的 alias/label），供下一批自动附着
+    session.activePage = this.#deriveActivePage(session, steps);
+    if (result?.data?.page) session.page = result.data.page;
+    // 会话级证据时间线：合并本批 console/network/dialog（限量，避免无限增长）
+    this.#mergeTimeline(session, result?.data?.timeline);
+    // 预期结果追踪：带 expectation 引用的断言步骤 → 更新预期状态
+    this.#trackExpectations(session, steps, batchResults);
     session.url = result?.data?.url ?? session.url;
     session.title = result?.data?.title ?? session.title;
     session.runs.push({
@@ -336,7 +431,7 @@ export class SessionManager {
     // 已取消的会话不得被 finish 成 finished/通过
     if (session.status === 'cancelled') return this.view(session);
     try {
-      await this.runner([], { spaceName: session.spaceName, finish: true });
+      await this.runner([], { spaceName: session.spaceName, finish: true, keepPages: session.keepPages ?? [] });
     } catch {
       // 关闭失败不阻断收尾
     }
@@ -345,6 +440,89 @@ export class SessionManager {
     this.writeRunArtifacts(session);
     this.persist(session);
     return { ...this.view(session), reportPath: path.join(session.dir, 'report.html') };
+  }
+
+  /**
+   * 续跑：服务重启后把落盘会话恢复为可执行状态。
+   * - 已 finish/cancel 的会话拒绝续跑；
+   * - 否则重新附着原 Space（runner 按 spaceName 重附着），保持步骤历史。
+   */
+  async resume(id) {
+    return this.withLock(id, () => this.#resume(id));
+  }
+
+  async #resume(id) {
+    const session = this.get(id);
+    if (session.status === 'finished' || session.status === 'cancelled') {
+      throw new SessionError('SESSION_CLOSED', `会话已结束，不能续跑：${session.status}`);
+    }
+    try {
+      const result = await this.runner([], {
+        spaceName: session.spaceName,
+        finish: false,
+        signal: session.abort.signal,
+        pageAliases: session.pageAliases,
+      });
+      session.spaceId = result?.data?.spaceId ?? session.spaceId;
+      session.pageAliases = result?.data?.pageAliases ?? session.pageAliases;
+      session.page = result?.data?.page ?? session.page;
+      session.url = result?.data?.url ?? session.url;
+      session.title = result?.data?.title ?? session.title;
+      session.status = 'created';
+      session.recovered = false;
+    } catch (error) {
+      session.status = 'error';
+      session.error = { message: String(error?.message ?? error), code: error?.code ?? null };
+    }
+    session.updatedAt = nowIso();
+    this.persist(session);
+    return this.view(session);
+  }
+
+  /**
+   * 接管：人工 handoff 之后，把 Space 控制权收回 agent。
+   * 由执行器的 takeOverTaskSpace 语义承载（runner 侧按 takeover 选项重附着）。
+   */
+  async takeover(id) {
+    return this.withLock(id, () => this.#takeover(id));
+  }
+
+  async #takeover(id) {
+    const session = this.get(id);
+    if (session.status === 'finished' || session.status === 'cancelled') {
+      throw new SessionError('SESSION_CLOSED', `会话已结束，不能接管：${session.status}`);
+    }
+    try {
+      const result = await this.runner([], {
+        spaceName: session.spaceName,
+        finish: false,
+        takeover: true,
+        signal: session.abort.signal,
+        pageAliases: session.pageAliases,
+      });
+      session.spaceId = result?.data?.spaceId ?? session.spaceId;
+      session.pageAliases = result?.data?.pageAliases ?? session.pageAliases;
+      session.page = result?.data?.page ?? session.page;
+      session.url = result?.data?.url ?? session.url;
+      session.title = result?.data?.title ?? session.title;
+      session.handoff = null;
+      session.status = 'created';
+    } catch (error) {
+      session.status = 'error';
+      session.error = { message: String(error?.message ?? error), code: error?.code ?? null };
+    }
+    session.updatedAt = nowIso();
+    this.persist(session);
+    return this.view(session);
+  }
+
+  /** 设置 finish 时保留的标签页 */
+  setKeepPages(id, pages = []) {
+    const session = this.get(id);
+    session.keepPages = Array.isArray(pages) ? pages : [];
+    session.updatedAt = nowIso();
+    this.persist(session);
+    return this.view(session);
   }
 
   /** 逐步骤事件流 + HTML 报告 */
@@ -397,6 +575,14 @@ export class SessionManager {
         ],
       };
       if (overall !== 'passed') result.results[0].rows[0].status = overall;
+      // 会话级汇总：预期覆盖率、阻塞步骤、系统缺陷台账
+      const expectations = (session.expectations ?? []).map((e) => ({
+        ...e,
+        status: e.status ?? 'unverified',
+      }));
+      result.expectations = expectations;
+      result.sessionSummary = summarizeSession(result);
+      result.timeline = session.timeline ?? { consoleErrors: [], network: [], dialogs: [] };
       const report = buildReport(result);
       fs.writeFileSync(path.join(session.dir, 'report.html'), report.html, 'utf8');
       fs.writeFileSync(path.join(session.dir, 'report.json'), report.json, 'utf8');
@@ -445,7 +631,12 @@ export class SessionManager {
       fs.mkdirSync(session.dir, { recursive: true });
       const file = path.join(session.dir, 'session.json');
       const tmp = `${file}.tmp`;
-      const snapshot = { ...this.view(session), dir: path.basename(session.dir), submittedSteps: session.submittedSteps };
+      const snapshot = {
+        ...this.view(session),
+        dir: path.basename(session.dir),
+        submittedSteps: session.submittedSteps,
+        timeline: session.timeline ?? { consoleErrors: [], network: [], dialogs: [] },
+      };
       fs.writeFileSync(tmp, JSON.stringify(snapshot, null, 2), 'utf8');
       fs.renameSync(tmp, file);
     } catch {

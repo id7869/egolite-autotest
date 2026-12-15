@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { buildEntryScript, makeRunDir, runEgoScript, EgoSessionError } from './session.mjs';
 import { evaluateVisual, readBaseline, writeBaseline } from '../core/visual.mjs';
 import { resolveAttachments } from '../core/dataset.mjs';
+import { applySecrets, collectSecrets, collectSecretNames, redactSecrets } from '../core/secrets.mjs';
 
 const FIXTURES_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'tests', 'fixtures');
 const SITE_BASE = process.env.NL_TEST_BASE ?? `http://127.0.0.1:${process.env.NL_TEST_PORT ?? 4183}`;
@@ -120,24 +121,40 @@ function finalizeVisualAssertions(steps, runSteps) {
  * @param {Array<object>} steps StepIR 列表
  * @param {{spaceName?:string, exe?:string, timeoutMs?:number, finish?:boolean, keepRunDir?:boolean,
  *   visualBaselineDir?:string, evidenceDir?:string, trace?:boolean, stepRetries?:number,
- *   filesDir?:string, signal?:AbortSignal}} [options]
+ *   filesDir?:string, signal?:AbortSignal, secrets?:Record<string,string>, secretsFile?:string,
+ *   takeover?:boolean, keepPages?:string[]}} [options]
  */
 /**
  * 构造执行器输入（纯函数，便于单测校验字段是否透传）。
  */
 export function buildExecutorInput(inputSteps, options = {}) {
   const withFixtures = resolveFixtureTokens(inputSteps);
-  const steps = options.filesDir ? resolveAttachments(withFixtures, options.filesDir) : withFixtures;
+  const withFiles = options.filesDir ? resolveAttachments(withFixtures, options.filesDir) : withFixtures;
+  // 凭据引用：{{secret:NAME}} 在执行前替换；未提供的密钥保留原样，由 assertNoUnresolvedVariables 报错
+  const secrets = collectSecrets(options.secrets ?? {}, { file: options.secretsFile });
+  const applied = applySecrets(withFiles, secrets);
+  const steps = applied.value;
+  if (applied.missing.length > 0) {
+    const err = new Error(`存在未解析的密钥引用：${applied.missing.join(', ')}（检查 NL_EGO_SECRET_* 或密钥文件）`);
+    err.code = 'UNRESOLVED_SECRET';
+    throw err;
+  }
   assertNoUnresolvedVariables(steps);
   const evidenceDir = options.evidenceDir ? path.resolve(options.evidenceDir) : null;
   return {
     spaceName: options.spaceName ?? `nl-ego-${Date.now()}`,
     steps,
     finish: options.finish !== false,
+    // 人工接管后收回控制权（ego 原生 takeOverTaskSpace）
+    ...(options.takeover ? { takeover: true } : {}),
+    // finish 时保留的标签页（ego 原生 finish({keep})）
+    ...(options.keepPages && options.keepPages.length > 0 ? { keepPages: options.keepPages } : {}),
     // 失败即停 / 失败继续：必须透传，否则执行器恒按 true 处理
     stopOnFailure: options.stopOnFailure !== false,
     // 页面别名（alias → ego label）：HTTP 会话跨批次恢复用
     ...(options.pageAliases && Object.keys(options.pageAliases).length > 0 ? { pageAliases: options.pageAliases } : {}),
+    // 已解析的密钥名（只传名字，不传值；用于报告侧说明"含凭据"）
+    ...(collectSecretNames(withFiles).length > 0 ? { secretNames: collectSecretNames(withFiles) } : {}),
     options: {
       visualBaselineDir: path.resolve(options.visualBaselineDir ?? path.join(process.cwd(), '.visual-baselines')),
       ...(evidenceDir ? { evidenceDir } : {}),
@@ -181,6 +198,11 @@ export async function executeSteps(inputSteps, options = {}) {
     finalizeVisualAssertions(steps, result.data?.steps);
     if (result.data) {
       result.data.failed = (result.data.steps ?? []).some((s) => s.status === 'failed');
+      // 产物脱敏：把已解析的密钥值回填为 {{secret:NAME}}（结果里可能含填过的密码/回显）
+      const secrets = collectSecrets(options.secrets ?? {}, { file: options.secretsFile });
+      if (Object.keys(secrets).length > 0) {
+        result.data = redactSecrets(result.data, secrets);
+      }
     }
 
     return { ...result, exitCode: run.exitCode, stderr: run.stderr, runDir: options.keepRunDir ? runDir : null };

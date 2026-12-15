@@ -4,7 +4,7 @@
 > 资信开户只是首个联调样本；框架的能力面按「通用 Web 测试需求」设计，通过 ego lite 官方原生能力落地。
 > 原则：**动作/断言/机制按通用需求定义；具体用例只使用其中的子集。**
 
-**当前实现（`node src/cli.mjs capabilities`）**：动作 **80** 个 / 断言 **30** 个 / 定位族 **12** 个 / 12 个动作分组。
+**当前实现（`node src/cli.mjs capabilities`）**：动作 **85** 个 / 断言 **34** 个 / 定位族 **12** 个 / 12 个动作分组。
 **通用回归**：`node scripts/generic-regression.mjs` → 103 步（102 通过 + 1 项预期软失败）。
 **套件回归**：`node src/cli.mjs suite tests/fixtures/suite.json` → 3 测试 / 5 行（含数据驱动）全过。
 **单测**：117 项。
@@ -31,7 +31,7 @@
 
 ---
 
-## 2. 动作词表（80 个）
+## 2. 动作词表（85 个）
 
 > 「ego 承载」列写的是官方原生 API 或 CDP 命令，**没有任何私有补丁**。
 > ✅ = 已实现并有回归覆盖；🟡 = 已实现，待补更多场景测试。
@@ -74,9 +74,11 @@
 `mouseMove` / `mouseClick` / `mouseDown` / `mouseUp` / `mouseWheel`（`page.mouse.*`）✅
 `tap`（CDP `Input.dispatchTouchEvent`）✅
 
-### 2.5 页面与标签（7）
+### 2.5 页面与标签（12）
 
-`newPage` / `switchPage` / `closePage` / `screenshot` / `snapshot` / `pdf` / `mhtml` ✅
+`newPage` / `switchPage`（label/active/url）/ `closePage` / `tabs` / `adopt` / `release` / `screenshot` / `snapshot`（viewport/full_page/subtree+root）/ `info` / `pdf` / `mhtml` ✅
+
+> `tabs`/`adopt`/`release`/`userPage` 承载 ego 原生多标签与所有权；`switchPage` 支持 active/url 匹配并自动 adopt 未管理标签。
 
 ### 2.6 等待（9）
 
@@ -99,9 +101,9 @@
 
 `setViewport` / `setTimezone` / `setLocale` / `setUserAgent` / `setGeolocation` / `setMedia` / `setOffline` / `setPermission` / `setClock` / `addInitScript` ✅
 
-### 2.11 代码与人机（3）
+### 2.11 代码与人机（4）
 
-`evaluate` / `handoff` / `waitForControl` ✅
+`evaluate` / `fetch`（页面内认证 fetch）/ `handoff` / `waitForControl` ✅
 > `assert` 是特殊动作（统一断言入口），不计入动作词表，见 §3。
 
 ### 2.12 稳健性（4）
@@ -117,7 +119,7 @@
 
 ---
 
-## 3. 断言词表（30 个）
+## 3. 断言词表（34 个）
 
 > 全部按 Web-First 语义：轮询直到满足或超时；失败信息含 expected/actual。
 
@@ -140,21 +142,21 @@
 | `inViewport` | 在视口内 |
 | `count` | 匹配数量 |
 
-### 3.2 页面（2）
+### 3.2 页面（3）
 
-`url` / `title`（包含匹配）
+`url` / `title`（包含匹配）/ `tabActive`（活动标签标题）
 
-### 3.3 表格（2）
+### 3.3 表格（4）
 
-`row`（按 key 列匹配行，读指定列）/ `rowCount`
+`row`（按 key 列匹配行，读指定列）/ `rowCount` / `tableCell`（表头列 + 多列行键）/ `rowByKey`（按多列键匹配整行文本）
 
 ### 3.4 网络与控制台（5）
 
 `requestMade` / `responseStatus` / `responseBody` / `noConsoleErrors` / `consoleContains`
 
-### 3.5 业务（2）
+### 3.5 业务（3）
 
-`noBusinessError`（自动识别「不允许/失败/错误/异常/不能…」类提示）/ `businessMessage`
+`noBusinessError`（自动识别「不允许/失败/错误/异常/不能…」类提示）/ `businessMessage` / `businessErrorEvidence`（附最近相关接口响应）
 
 ### 3.6 自定义与视觉（2）
 
@@ -328,8 +330,8 @@ node --test "tests/*.test.mjs"
 ```
 
 **框架「完整」的判定标准**：
-1. 动作词表覆盖常见 Web 测试动作（≥60）且全部可执行 —— **80**
-2. 断言词表覆盖元素/页面/表格/网络/控制台/业务/视觉（≥25）—— **30**
+1. 动作词表覆盖常见 Web 测试动作（≥60）且全部可执行 —— **85**
+2. 断言词表覆盖元素/页面/表格/网络/控制台/业务/视觉（≥25）—— **34**
 3. 定位族 ≥10，含多候选、iframe 与优先级 —— **12**
 4. 交互升级与组件适配与具体 UI 库无关 —— **已实现 R0–R3**
 5. 机制层具备：超时/重试/数据驱动/套件钩子/筛选/证据/报告/错误分类/降级/语义/校验/人机接管/隔离 —— **已实现**
