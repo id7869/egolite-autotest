@@ -117,9 +117,9 @@ export async function markBy(page, kind, candidate, options = {}) {
               .filter((el) => matches(el.textContent, value));
             for (const label of labels) {
               const forId = label.getAttribute('for');
-              const doc = label.ownerDocument;
-              if (forId) {
-                const ctl = doc.getElementById(forId);
+              const root = label.getRootNode?.() ?? label.ownerDocument;
+              if (forId && typeof root.getElementById === 'function') {
+                const ctl = root.getElementById(forId);
                 if (ctl) hits.push(ctl);
               }
               const inner = label.querySelector('input,textarea,select');
@@ -157,7 +157,9 @@ export async function markBy(page, kind, candidate, options = {}) {
             });
           }
           if (c.hasText !== undefined) {
-            hits = hits.filter((el) => ciMatches(el.textContent, c.hasText));
+            // hasText 始终按子串过滤（exact 只作用于 name）
+            const wanted = normalize(c.hasText).toLowerCase();
+            hits = hits.filter((el) => normalize(el.textContent).toLowerCase().includes(wanted));
           }
           break;
         }

@@ -111,6 +111,12 @@ export function summarizeSession(result) {
 function renderSessionSummary(summary) {
   if (!summary) return '';
   const parts = [];
+  if (summary.finishError) {
+    parts.push(`<p class="err">收尾失败：${escapeHtml(summary.finishError.message ?? '')}（keep=${escapeHtml(JSON.stringify(summary.finishError.keep ?? []))}）</p>`);
+  }
+  if (summary.autoSwitch?.status && summary.autoSwitch.status !== 'passed') {
+    parts.push(`<p class="degraded">activePage 自动切换失败（已继续在当前页执行）：${escapeHtml(summary.autoSwitch.error?.message ?? summary.autoSwitch.status)}</p>`);
+  }
   if (summary.coverage?.total > 0) {
     const c = summary.coverage;
     parts.push(`<p class="meta">预期结果覆盖率：${c.verified}/${c.total} 已验证（失败 ${c.failed ?? 0} / 未验证 ${c.unverified} / 阻塞 ${c.blocked}）</p>`);
@@ -225,7 +231,7 @@ function renderTestRows(test) {
             .map((img) => `<figure class="shot"><img src="${img.uri}" alt="${escapeHtml(img.label)}"><figcaption>${escapeHtml(img.label)}</figcaption></figure>`)
             .join('');
           const evidence = s.evidence
-            ? `<details><summary>失败现场</summary>${images}<pre>${escapeHtml(JSON.stringify(redactEvidenceFiles({ url: s.evidence.url, title: s.evidence.title, interactive: s.evidence.interactive, console: s.evidence.console, network: s.evidence.network, files: s.evidence.files, screenshot: s.evidence.screenshot, diffFile: s.evidence.diffFile }), null, 2))}</pre></details>`
+            ? `<details><summary>失败现场</summary>${images}<pre>${escapeHtml(JSON.stringify(redactEvidenceFiles({ url: s.evidence.url, title: s.evidence.title, interactive: s.evidence.interactive, console: s.evidence.console, network: s.evidence.network, business: s.evidence.business, files: s.evidence.files, screenshot: s.evidence.screenshot, diffFile: s.evidence.diffFile }), null, 2))}</pre></details>`
             : '';
           return `<tr>
             <td>${escapeHtml(s.id)}</td>

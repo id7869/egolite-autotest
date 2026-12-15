@@ -12,6 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { executeSteps } from '../src/ego/execute.mjs';
+import { SessionManager } from '../src/server/sessions.mjs';
 import { resolveEgoBrowser } from '../src/ego/session.mjs';
 import { startFixtureSite } from './lib/fixture-site.mjs';
 
@@ -47,11 +48,17 @@ try {
     { id: 'n2', action: 'assert', target: { by: 'css', selector: '#t' }, assert: { kind: 'tableCell', column: '金额', rowKey: { 含税金额: '100', 客户: '甲公司' }, expected: '200' } },
     { id: 'n3', action: 'assert', target: { by: 'css', selector: '#t' }, assert: { kind: 'tableCell', column: '金额', expected: '200' } },
     { id: 'n4', action: 'assert', target: { by: 'css', selector: '#t' }, assert: { kind: 'rowByKey', rowKey: { 含税金额: '100', 客户: '乙公司' }, expected: '2000' } },
+    // 多 table（vxe 固定列）：按目标列选择包含该表头的 table
+    { id: 'n4b', action: 'assert', target: { by: 'css', selector: '#grid' }, assert: { kind: 'tableCell', column: '金额', rowKey: { 客户: '甲公司' }, expected: '200' } },
     // shadow root：mark 能找到，断言 FIND_SOURCE 能读到
     { id: 'n5', action: 'assert', target: { by: 'role', role: 'button', name: '影子按钮' }, assert: { kind: 'text', expected: '影子按钮' } },
     { id: 'n6', action: 'click', target: { by: 'role', role: 'button', name: '影子按钮' } },
     { id: 'n7', action: 'waitForTimeout', ms: 300 },
     { id: 'n8', action: 'assert', target: { by: 'css', selector: '#shadowText' }, assert: { kind: 'text', expected: '影子已点击' } },
+    // shadow DOM 表单控件：check/fill 的校验路径也必须穿透 shadow root
+    { id: 'n8a', action: 'check', target: { by: 'label', text: '影子勾选' } },
+    { id: 'n8b', action: 'fill', target: { by: 'label', text: '影子输入' }, value: 'shadow-value' },
+    { id: 'n8c', action: 'assert', target: { by: 'label', text: '影子输入' }, assert: { kind: 'value', expected: 'shadow-value' } },
     // 认证 fetch（同源静态 JSON/CSV）
     { id: 'n9', action: 'fetch', url: `${base}/data/customers.csv`, expectStatus: 200 },
     { id: 'n9b', action: 'fetch', url: `${base}/data/customers.csv`, saveAs: SAVE_AS, expectStatus: 200 },
@@ -59,6 +66,8 @@ try {
     { id: 'n10', action: 'fill', target: { by: 'label', text: '秘密输入' }, value: '{{secret:PW}}' },
     { id: 'n11', action: 'assert', target: { by: 'css', selector: '#status' }, assert: { kind: 'text', expected: '不存在的文本' }, soft: true },
     { id: 'n11b', action: 'assert', assert: { kind: 'businessMessage', expected: '不存在的业务提示' }, soft: true },
+    // 非软失败：触发完整证据采集（用于验证证据文件脱敏；stopOnFailure=false 继续后续步骤）
+    { id: 'n11c', action: 'assert', target: { by: 'css', selector: '#status' }, assert: { kind: 'text', expected: '硬失败取证' } },
     // dependsOn 阻塞链
     { id: 'n12', action: 'assert', target: { by: 'css', selector: '#status' }, assert: { kind: 'text', expected: '不存在' }, soft: true },
     { id: 'n13', action: 'reload', dependsOn: ['n12'] },
@@ -85,29 +94,35 @@ try {
   check('tableCell 精确表头列 + 行键', byId.get('n2')?.status === 'passed', byId.get('n2')?.error?.message ?? '');
   check('tableCell 不含表头行（无 rowKey）', byId.get('n3')?.status === 'passed', byId.get('n3')?.error?.message ?? '');
   check('rowByKey 多列行键', byId.get('n4')?.status === 'passed', byId.get('n4')?.error?.message ?? '');
+  check('tableCell 多 table 选择（vxe 固定列）', byId.get('n4b')?.status === 'passed', byId.get('n4b')?.error?.message ?? '');
   check('shadow root 定位+文本断言', byId.get('n5')?.status === 'passed', byId.get('n5')?.error?.message ?? '');
   check('shadow root 点击生效', byId.get('n6')?.status === 'passed' && byId.get('n8')?.status === 'passed', byId.get('n8')?.error?.message ?? '');
+  check('shadow root check/fill 校验', byId.get('n8a')?.status === 'passed' && byId.get('n8b')?.status === 'passed' && byId.get('n8c')?.status === 'passed', byId.get('n8a')?.error?.message ?? byId.get('n8b')?.error?.message ?? byId.get('n8c')?.error?.message ?? '');
   check('tabActive 回退页面标题', byId.get('n1b')?.status === 'passed', byId.get('n1b')?.error?.message ?? '');
   check('fetch 同源认证', byId.get('n9')?.status === 'passed' && byId.get('n9')?.fetch?.status === 200, JSON.stringify(byId.get('n9')?.fetch ?? null).slice(0, 120));
   check('fetch saveAs 保留状态码', byId.get('n9b')?.status === 'passed' && byId.get('n9b')?.fetch?.status === 200 && fs.existsSync(SAVE_AS), JSON.stringify(byId.get('n9b')?.fetch ?? null).slice(0, 160));
   check('业务断言失败附带接口证据', Boolean(byId.get('n11b')?.error?.evidence?.network));
-  check('软失败按预期失败（用于取证）', byId.get('n11')?.status === 'soft-failed');
+  check('软失败按预期失败', byId.get('n11')?.status === 'soft-failed');
+  check('硬失败采集证据', byId.get('n11c')?.status === 'failed');
   check('dependsOn 阻塞链（batch 内传递）', byId.get('n13')?.status === 'blocked' && byId.get('n14')?.status === 'blocked', `${byId.get('n13')?.status}/${byId.get('n14')?.status}`);
 
   // 脱敏：结果与证据文件都不得出现明文
   const resultJson = JSON.stringify(runResult.data ?? {});
   check('结果脱敏（不含明文密钥）', !resultJson.includes(SECRET));
   let leaked = false;
+  let evidenceFiles = 0;
   const walk = (dir) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) walk(full);
-      else if (/\.(json|txt|ya?ml|html?)$/i.test(entry.name)) {
-        if (fs.readFileSync(full, 'utf8').includes(SECRET)) leaked = true;
+      else {
+        evidenceFiles += 1;
+        if (/\.(json|txt|ya?ml|html?)$/i.test(entry.name) && fs.readFileSync(full, 'utf8').includes(SECRET)) leaked = true;
       }
     }
   };
   walk(evidenceDir);
+  check('证据文件已生成（非空跑）', evidenceFiles > 0, `${evidenceFiles} 个文件`);
   check('证据文件脱敏（interactive/console/network 等）', !leaked);
 
   // 跨批次 dependsOn：新批次引用历史失败步骤 → blocked
@@ -121,6 +136,58 @@ try {
   const byId2 = new Map((batch2.data?.steps ?? []).map((s) => [s.id, s]));
   check('dependsOn 跨批次阻塞', byId2.get('c1')?.status === 'blocked' && byId2.get('c2')?.status === 'blocked', `${byId2.get('c1')?.status}/${byId2.get('c2')?.status}`);
   check('tabs/popup/switchPage(url)/info', byId.get('n17')?.status === 'passed' && Array.isArray(byId.get('n17')?.tabs) && byId.get('n17').tabs.length > 0 && byId.get('n18')?.status === 'passed' && byId.get('n19')?.status === 'passed' && byId.get('n20')?.info?.url?.includes('child.html'), JSON.stringify(byId.get('n17')?.tabs ?? null).slice(0, 160));
+  // claim：finish({keep}) 之后按 guide claim 并 adopt kept tab 继续（站点仍开启）
+  const claimSpace = `nl-native-claim-${Date.now()}`;
+  const claimUrl = `${base}/native.html`;
+  const first = await executeSteps([{ id: 'k1', action: 'goto', url: claimUrl }], { spaceName: claimSpace, finish: true, keepPages: ['p1'], timeoutMs: 60000 });
+  check('finish(keep) 成功', first.data?.steps?.[0]?.status === 'passed' && !first.data?.finishError);
+  const second = await executeSteps([{ id: 'k2', action: 'goto', url: claimUrl }], { spaceName: claimSpace, resume: true, claim: true, finish: true, timeoutMs: 60000 });
+  check('claim 后 adopt kept tab 继续', second.data?.steps?.[0]?.status === 'passed', second.data?.steps?.[0]?.error?.message ?? '');
+
+  // --keep 顶层失败路径：runDir 中的 input.json/result.json 必须已脱敏
+  const tmpRoots = os.tmpdir();
+  const beforeDirs = new Set(fs.readdirSync(tmpRoots).filter((n) => n.startsWith('nl-ego-run-')));
+  let keepLeak = null;
+  let keepDir = null;
+  try {
+    await executeSteps([{ id: 'k0', action: 'fill', target: { by: 'label', text: '密码' }, value: '{{secret:PW}}' }], {
+      spaceName: `nl-native-missing-${Date.now()}`,
+      resume: true,
+      keepRunDir: true,
+      secrets: { PW: SECRET },
+      timeoutMs: 30000,
+    });
+    keepLeak = 'expected failure but resolved';
+  } catch (error) {
+    const created = fs.readdirSync(tmpRoots).filter((n) => n.startsWith('nl-ego-run-') && !beforeDirs.has(n));
+    keepDir = created.map((n) => path.join(tmpRoots, n)).sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0] ?? null;
+    if (keepDir) {
+      for (const name of ['input.json', 'result.json']) {
+        const f = path.join(keepDir, name);
+        if (fs.existsSync(f) && fs.readFileSync(f, 'utf8').includes(SECRET)) keepLeak = `${name} 含明文`;
+      }
+    } else {
+      keepLeak = '未找到 keep runDir';
+    }
+  } finally {
+    if (keepDir) fs.rmSync(keepDir, { recursive: true, force: true });
+  }
+  check('--keep 顶层失败路径已脱敏', keepLeak === null, keepLeak ?? '');
+
+  // 会话层：finish(keep) → resume（claim）可续跑
+  const runsRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'nl-native-runs-'));
+  try {
+    const mgr = new SessionManager({ runner: executeSteps, runsRoot });
+    const sess = mgr.create({});
+    await mgr.addSteps(sess.id, [{ id: 's1', action: 'goto', url: claimUrl }]);
+    await mgr.setKeepPages(sess.id, ['p1']);
+    await mgr.finishSession(sess.id);
+    const resumed = await mgr.resume(sess.id);
+    check('会话 finish(keep)→resume 可用', resumed.status === 'created', JSON.stringify(resumed.error ?? null));
+    await mgr.finishSession(sess.id).catch(() => undefined);
+  } finally {
+    fs.rmSync(runsRoot, { recursive: true, force: true });
+  }
 } catch (error) {
   check('原生能力回归执行', false, String(error?.message ?? error));
 } finally {

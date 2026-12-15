@@ -28,7 +28,7 @@
 
 ## 2. 动作回执（receipt）
 
-click/dblclick/hover/dragAndDrop 等原生动作会返回回执，框架记录在 `step.receipt`：
+click/dblclick/rightclick/hover 等原生动作会返回回执，框架记录在 `step.receipt`：
 
 - `receipt.dialog`：动作触发了原生对话框 → 视为生效；
 - `receipt.popups`：动作打开了新页签 → 视为生效；
@@ -60,6 +60,11 @@ click/dblclick/hover/dragAndDrop 等原生动作会返回回执，框架记录�
 - 在页面内执行 `page.fetch`，同源 cookie/CORS/service worker 生效；
 - 用于测试数据准备/清理、业务证据、身份校验；
 - 响应体默认截断 20KB（`maxBodyBytes` 可调），二进制可 `saveAs`。
+
+## 4.1 tabActive 断言
+
+`tabActive` 先读页面内活动 tab（`role="tab"` 且 `aria-selected="true"`，或 `.is-active`）的文本；
+页面没有这种 tab 组件时回退到当前浏览器标签标题 `page.title()`。
 
 ## 5. 证据时间线
 

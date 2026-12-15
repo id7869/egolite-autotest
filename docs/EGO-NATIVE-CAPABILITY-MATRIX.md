@@ -31,12 +31,12 @@
 | ego 原生能力 | 框架现状 | 真实测试证据/影响 | 建议 | 优先级 |
 |---|---|---|---|---|
 | `taskSpace(name\|id)` | ✅ 按 spaceName 重附着 | 24 批次跨进程重附着成功 | 保留 | — |
-| `listTaskSpaces()` | ❌ | 服务重启后无法判断 space 仍归 agent 还是 user，只能把落盘会话标 `finished` 只读 | 服务启动时枚举并按名称匹配 | P0 |
-| `claimTaskSpace(id)` | ❌ | `finish({keep})` 后无法继续该 space | 会话 resume 入口支持 claim | P1 |
-| `takeOverTaskSpace(id)` | ❌ | handoff 后按文档应以 takeOver 恢复；代码只 `taskSpace(name)`，恢复路径与官方指南不一致 | 接管恢复改用 takeOverTaskSpace | P0 |
+| `listTaskSpaces()` | ✅（恢复/接管按 ownership 解析） | 服务重启后无法判断 space 仍归 agent 还是 user，只能把落盘会话标 `finished` 只读 | 服务启动时枚举并按名称匹配 | P0 |
+| `claimTaskSpace(id)` | ✅（finish({keep}) 后 resume/claim） | `finish({keep})` 后无法继续该 space | 会话 resume 入口支持 claim | P1 |
+| `takeOverTaskSpace(id)` | ✅（接管恢复） | handoff 后按文档应以 takeOver 恢复；代码只 `taskSpace(name)`，恢复路径与官方指南不一致 | 接管恢复改用 takeOverTaskSpace | P0 |
 | `task.handOff()` | ✅ | 未走到 BPM 验证码，链路未实测 | 补集成测试 | P1 |
 | `task.waitForControl()` | ✅ | 未实测 | 补集成测试 | P1 |
-| `finish({keep})` | ⚠️ 只调用 finish，不暴露 keep | 用户页/保留页语义无法表达 | 会话 API 增加 keepPages | P1 |
+| `finish({keep})` | ✅（keepPages，alias 解析 + finishError） | 用户页/保留页语义无法表达 | 会话 API 增加 keepPages | P1 |
 | `ownership` 状态 | ❌ | 无法审计"当前谁在控制 space" | 写入会话状态机与报告 | P1 |
 
 ### 1.2 Pages / Tabs / 所有权
@@ -44,13 +44,13 @@
 | ego 原生能力 | 框架现状 | 影响 | 建议 | 优先级 |
 |---|---|---|---|---|
 | `task.pages()` | ✅ | 只能看到 managed pages | 保留 | — |
-| `task.tabs()`（label/active/openedBy） | ❌ | 找不到"当前活动标签"；本次每批都要手工 `switchPage`（24 次） | 批次开始按 active tab 附着；记录活动页 | P0 |
-| `task.adopt(page)` | ❌ | 用户接管后新开/未管理标签无法操作（BPM 场景必需） | 支持 adopt 未管理 tab | P0 |
-| `task.release(label)` | ❌ | 无法把用户来源页面交还用户 | 增加 release 动作/API | P2 |
-| `task.userPage()` | ❌ | handoff 后定位用户页面的官方方式 | 接管恢复后用 userPage | P1 |
-| `task.page(label)` | ⚠️ 已用但未规避"总是 truthy" | 误判页面存在 | 统一以 `pages()/tabs()` 结果为准 | P0 |
+| `task.tabs()`（label/active/openedBy） | ✅（`tabs` 动作 + 会话 activePage） | 找不到"当前活动标签"；本次每批都要手工 `switchPage`（24 次） | 批次开始按 active tab 附着；记录活动页 | P0 |
+| `task.adopt(page)` | ✅（`adopt` 动作 + 接管恢复） | 用户接管后新开/未管理标签无法操作（BPM 场景必需） | 支持 adopt 未管理 tab | P0 |
+| `task.release(label)` | ✅（`release` 动作，agent 页拒绝并给明确错误） | 无法把用户来源页面交还用户 | 增加 release 动作/API | P2 |
+| `task.userPage()` | ✅（接管恢复） | handoff 后定位用户页面的官方方式 | 接管恢复后用 userPage | P1 |
+| `task.page(label)` | ✅（统一走 pages()/tabs()，不再兜底） | 误判页面存在 | 统一以 `pages()/tabs()` 结果为准 | P0 |
 | `page.close()` | ✅ | — | 保留 | — |
-| `openedBy` 判定 | ❌ | 无法区分 agent/user 页面，存在误关风险 | 仅关闭 agent-created | P1 |
+| `openedBy` 判定 | ✅（release 守卫；关闭策略仍按 agent 页） | 无法区分 agent/user 页面，存在误关风险 | 仅关闭 agent-created | P1 |
 
 ### 1.3 观察与快照
 
@@ -58,21 +58,21 @@
 |---|---|---|---|---|
 | `page.snapshot()` | ✅ | 首轮 20 次快照，全量树输出大 | 默认交互/可见节点模式 | P1 |
 | `snapshot({scope:"full_page"})` | ⚠️ 仅透传 scope | 折叠区元素可能被漏判 | 目标不在视口时自动 full_page | P1 |
-| `snapshot({scope:"subtree",root:"@ref"})` | ❌ | 无法按 iframe/大区块缩小快照 | Target 增加 frame/subtree | P1 |
-| `page.info()` | ❌ | 对话框/页面状态需额外 evaluate | 用于 dialog/popup 判定 | P1 |
-| `page.events()` | ✅ | 仅批次内 pump，跨批次时间线丢失 | 会话级时间线 | P0 |
-| 动作回执 `receipt.popups/dialog` | ❌ | 效果探针靠自研 DOM 判据，出现 `ACTION_NO_EFFECT` 假阴性 | 回执作为第一优先级效果证据 | P0 |
+| `snapshot({scope:"subtree",root:"@ref"})` | ✅ | 无法按 iframe/大区块缩小快照 | Target 增加 frame/subtree | P1 |
+| `page.info()` | ✅（`info` 动作） | 对话框/页面状态需额外 evaluate | 用于 dialog/popup 判定 | P1 |
+| `page.events()` | ✅ | 会话级时间线已实现（console/network/dialog，限量合并） | 保留 | — |
+| 动作回执 `receipt.popups/dialog` | ✅（效果判定第一信号） | 效果探针靠自研 DOM 判据，出现 `ACTION_NO_EFFECT` 假阴性 | 回执作为第一优先级效果证据 | P0 |
 | `page.url()/title()` | ✅ | — | 保留 | — |
 
 ### 1.4 定位与选择器
 
 | ego 原生能力 | 框架现状 | 影响 | 建议 | 优先级 |
 |---|---|---|---|---|
-| snapshot ref `@21` / `ref=21` | ❌ | 无 role/loc 的节点（如 `button [ref=52]`）只能 evaluate | Target 支持 `ref`，同文档内优先用 ref | P0 |
+| snapshot ref `@21` / `ref=21` | ✅（Target.ref，动作专用） | 无 role/loc 的节点（如 `button [ref=52]`）只能 evaluate | Target 支持 `ref`，同文档内优先用 ref | P0 |
 | `loc=css:` / `loc=role:` / `loc=href:` | ⚠️ 仅 css 直通；role 走框架 mark | 绕开 ego 原生 role 名称计算与可交互解析 | **原生优先**：先交 ego 解析，失败再 mark | P0 |
 | `text=` / `xpath=` / `css=` | ⚠️ 部分 | 同上 | 原生优先 | P0 |
-| Playwright 子集（`:has-text`、`:text-is`、`>> nth`、`name*=`） | ❌ | "资信开户申请 vs 批量"歧义只能手写 DOM | Target 支持 `nth`、`nameContains`、`hasText` | P0 |
-| shadow root 搜索（CSS 原生支持嵌套 open shadow root） | ❌ 框架 mark 只走 document+iframe | 微前端/组件库 shadow DOM 场景直接失效 | 原生优先；mark 兜底遍历 shadowRoot | P1 |
+| Playwright 子集（`:has-text`、`:text-is`、`>> nth`、`name*=`） | ✅（nth/nameContains/hasText） | "资信开户申请 vs 批量"歧义只能手写 DOM | Target 支持 `nth`、`nameContains`、`hasText` | P0 |
+| shadow root 搜索（CSS 原生支持嵌套 open shadow root） | ✅（mark/query/COUNT/check/fill 遍历 open shadow root） | 微前端/组件库 shadow DOM 场景直接失效 | 原生优先；mark 兜底遍历 shadowRoot | P1 |
 | 动作级"可交互祖先/唯一兼容控件"解析 | ⚠️ 框架先 mark 成具体元素，可能丢失原生解析 | wrapper 场景 fill/press 失败 | 允许把原始语义 locator 交给 ego | P1 |
 | 歧义规则（同文档 actionable 唯一） | ⚠️ 自研"可见即命中"计数 | `LOCATOR_AMBIGUOUS` 与原生语义不一致 | 统一按原生歧义规则；再叠加 exact/nth | P0 |
 | iframe 穿透 | ⚠️ 自研走 iframe 文档 | 与原生"顶层优先再 frame"策略不同 | 保留兜底，优先原生 | P2 |
@@ -85,10 +85,10 @@
 | `waitForFileChooser` + `chooser.setFiles`（`result.dialog`） | ✅ 基本使用 | `setInputFiles` 在重渲染后偶发不触发；未处理 result.dialog | 上传统一适配器：fileChooser 优先、重解析 input | P0 |
 | `setInputFiles` | ✅ | 同上 | 作为稳定 input 的快路径 | P0 |
 | `waitForEvent("download")` + `saveAs` | ✅ | — | 保留；补生命周期记录 | — |
-| `waitForEvent("popup")` | ❌ | `waitForPopup` 轮询 pages，看不到 unmanaged tab | 改用事件 + tabs/adopt | P0 |
+| `waitForEvent("popup")` | ✅（+ pages/tabs/adopt 兜底） | `waitForPopup` 轮询 pages，看不到 unmanaged tab | 改用事件 + tabs/adopt | P0 |
 | acceptDialog/dismissDialog | ✅ | — | 保留 | — |
 | `page.evaluate` | ⚠️ 37% 步骤使用 | 可重放性差 | 定位/断言原生化后收敛 | P0 |
-| `page.fetch`（认证 fetch，CORS 生效） | ❌ | 数据准备/清理、业务证据、会话校验缺失 | 新增 `fetch` 动作与断言支撑 | P1 |
+| `page.fetch`（认证 fetch，CORS 生效） | ✅（`fetch` 动作） | 数据准备/清理、业务证据、会话校验缺失 | 新增 `fetch` 动作与断言支撑 | P1 |
 | `page.cdp` | ✅ 35 处 | 原始 CDP 会使 ref 失效 | 文档化：CDP 后重新快照 | P1 |
 | `task.cdp` | ⚠️ 仅 Browser.setPermission | Target/Browser 级命令缺口 | 明确 page/task CDP 分工 | P2 |
 
@@ -199,10 +199,10 @@ L0 原生底座    TaskSpace/Page/Tabs/CDP/FileChooser/Fetch/Storage （ego lite
 ### 4.3 页面/标签与所有权（P0）
 
 - 批次开始：`tabs()` → 选 `active` tab；若 unmanaged 且属于当前任务 → `adopt`。
-- `switchPage` 支持 label、URL 匹配、active、userPage。
+- `switchPage` 支持 label、URL 匹配、active（userPage 用于接管恢复路径，不是 switchPage 参数）。
 - `openedBy` 决定是否可关闭；用户页 `release` 交还。
 - 会话持久化 **activePage** 与页面角色（shell/child/bpm），批次自动附着，去掉 24 次手工 switchPage。
-- `waitForPopup` 改为"先 arm `waitForEvent('popup')` 再点击"，并用 `receipt.popups` 兜底。
+- `waitForPopup` 已改为 arm `waitForEvent('popup')` + `pages()/tabs()`/adopt 兜底。
 
 ### 4.4 会话续跑与 handoff 状态机（P0/P1）
 
@@ -261,7 +261,7 @@ created → running ⇄ waiting_human(agentDelegatedToUser)
 
 ### 4.9 证据与安全（P1）
 
-- `FRONTEND_MODULE_ERROR` 自动用 `page.fetch` 拉 app.js/chunk，检索缺失模块并附摘录。
+- （计划）`FRONTEND_MODULE_ERROR` 自动用 `page.fetch` 拉 app.js/chunk，检索缺失模块并附摘录。
 - `evaluate` 超时透出 `executionStopped/mayHaveLateEffects`，提示可能需 reload。
 - 错误分类细化：`EGO_PAGE_UNRESPONSIVE` / `EGO_PAGE_EVALUATION_TIMED_OUT` 独立类别。
 - 凭据引用：`{{secret:NAME}}` 从本机密钥库/env 注入，执行期替换、产物脱敏（StepIR/报告/session.json/promote 计划均不落明文）。
@@ -277,9 +277,9 @@ created → running ⇄ waiting_human(agentDelegatedToUser)
 | 动作 | `tabs`、`adopt`、`release`、`fetch`、`info`（共 5 个，80→85） |
 | 快照 | `scope: full_page\|only_within_viewport\|subtree` + `root` |
 | 断言 | `tableCell`（表头列+行键）、`rowByKey`、`tabActive`、`businessErrorEvidence`（约 4 个，30→34） |
-| 结果字段 | `receipt`、`effectiveLocator`、`blocked`、`blockedBy`、`systemDefectId`、`evidence.timeline` |
+| 结果字段 | `receipt`、`effectiveLocator`、`blocked`、`blockedBy`（已实现）；`systemDefectId`、逐步 `evidence.timeline`（计划，当前为 `session.timeline`） |
 | 会话 API | `resume`、`takeover`、`keepPages`、`activePage` |
-| Promote | 脱敏、前缀固化、plan 元数据（appVersion/effectiveLocators/defectIds） |
+| Promote | 脱敏（已实现）；前缀固化、plan 元数据（计划） |
 
 ---
 
@@ -315,7 +315,7 @@ created → running ⇄ waiting_human(agentDelegatedToUser)
 | `pages()` | ✅ |
 | `tabs()` | ❌ |
 | `page(label)` | ✅（truthy 陷阱） |
-| `userPage()` | ❌ |
+| `userPage()` | ✅（接管/claim 后选取页面） |
 | `newPage()` | ✅ |
 | `adopt()` | ❌ |
 | `release()` | ❌ |
@@ -340,7 +340,7 @@ created → running ⇄ waiting_human(agentDelegatedToUser)
 | `cdp` | ✅ |
 | `events` | ✅ |
 | `waitForEvent("download")` | ✅ |
-| `waitForEvent("popup")` | ❌（改用轮询 pages） |
+| `waitForEvent("popup")` | ✅（+ pages/tabs 兜底） |
 | `close()` | ✅ |
 
 ---

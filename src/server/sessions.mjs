@@ -195,6 +195,7 @@ export class SessionManager {
       handoff: session.handoff,
       error: session.error,
       ...(session.finishError ? { finishError: session.finishError } : {}),
+      ...(session.autoSwitch ? { autoSwitch: session.autoSwitch } : {}),
       steps: session.steps.map((st) => (st.evidence
         ? { ...st, evidence: redactEvidenceFiles(st.evidence) }
         : st)),
@@ -231,8 +232,8 @@ export class SessionManager {
     if (!target) return steps;
     const first = steps[0];
     if (first && (first.action === 'switchPage' || first.action === 'newPage' || first.action === 'adopt')) return steps;
-    // 记录本批显式切换，供批次结束后更新 activePage
-    return [{ id: '__auto_switch__', action: 'switchPage', label: target, auto: true }, ...steps];
+    // soft:true：自动切换失败时继续在当前页执行用户步骤（不整批丢弃），并在批次后清空陈旧 activePage
+    return [{ id: '__auto_switch__', action: 'switchPage', label: target, auto: true, soft: true }, ...steps];
   }
 
   /**
@@ -361,10 +362,16 @@ export class SessionManager {
       return this.view(session);
     }
 
-    // 记录（submittedSteps 只记录用户提交的步骤，不含自动插入的 switchPage）
+    // 记录（submittedSteps/steps 只记录用户提交的步骤，不含自动插入的 switchPage）
     session.submittedSteps.push(...steps);
     const batchResults = result?.data?.steps ?? [];
-    session.steps.push(...batchResults);
+    const autoResult = batchResults.find((r) => r.id === '__auto_switch__');
+    if (autoResult) {
+      session.autoSwitch = { at: nowIso(), status: autoResult.status, error: autoResult.error ?? null };
+    } else {
+      delete session.autoSwitch;
+    }
+    session.steps.push(...batchResults.filter((r) => r.id !== '__auto_switch__'));
     session.spaceId = result?.data?.spaceId ?? session.spaceId;
     session.pageAliases = result?.data?.pageAliases ?? session.pageAliases;
     // 推导活动页（结合本批执行结果与执行器回报的真实当前页），供下一批自动附着
@@ -417,11 +424,14 @@ export class SessionManager {
     if (session.status === 'finished' || session.status === 'cancelled' || session.cancelledRequested) {
       throw new SessionError('SESSION_CLOSED', `会话已结束：${session.status}`);
     }
+    const snapshotSteps = this.#withActivePage(session, [
+      { id: 'snapshot', action: 'snapshot', evidence: { snapshot: true } },
+    ]);
     const result = await this.runner(
-      [{ id: 'snapshot', action: 'snapshot', evidence: { snapshot: true } }],
+      snapshotSteps,
       { spaceName: session.spaceName, finish: false, signal: session.abort.signal, pageAliases: session.pageAliases },
     );
-    const step = result?.data?.steps?.[0];
+    const step = (result?.data?.steps ?? []).find((s) => s.id === 'snapshot') ?? result?.data?.steps?.[0];
     session.spaceId = result?.data?.spaceId ?? session.spaceId;
     session.pageAliases = result?.data?.pageAliases ?? session.pageAliases;
     session.page = result?.data?.page ?? session.page;
@@ -488,7 +498,9 @@ export class SessionManager {
 
   async #resume(id) {
     const session = this.get(id);
-    if (session.status === 'finished' || session.status === 'cancelled') {
+    // finish({keep}) 保留了页面 → 允许 claim 后续跑；普通 finished/cancelled 拒绝
+    const resumableFinished = session.status === 'finished' && (session.keepPages?.length ?? 0) > 0;
+    if (session.status === 'cancelled' || (session.status === 'finished' && !resumableFinished)) {
       throw new SessionError('SESSION_CLOSED', `会话已结束，不能续跑：${session.status}`);
     }
     try {
@@ -496,6 +508,7 @@ export class SessionManager {
         spaceName: session.spaceName,
         finish: false,
         resume: true,
+        ...(resumableFinished ? { claim: true } : {}),
         signal: session.abort.signal,
         pageAliases: session.pageAliases,
       });
@@ -578,8 +591,9 @@ export class SessionManager {
       fs.mkdirSync(session.dir, { recursive: true });
       const jsonl = session.steps.map((s) => JSON.stringify(s)).join('\n');
       fs.writeFileSync(path.join(session.dir, 'steps.jsonl'), jsonl, 'utf8');
-      // 报告：把会话包装成 buildReport 需要的结构（error/空会话不得报 passed）
-      const hasFailed = session.steps.some((s) => s.status === 'failed');
+      // 报告：把会话包装成 buildReport 需要的结构（error/空会话/blocked 不得报 passed）
+      const blocked = session.steps.filter((s) => s.status === 'blocked').length;
+      const hasFailed = session.steps.some((s) => s.status === 'failed') || blocked > 0;
       const isError = session.status === 'error' || Boolean(session.error);
       const isEmpty = session.steps.length === 0;
       const overall = isError ? 'error' : hasFailed || isEmpty ? 'failed' : 'passed';
@@ -596,6 +610,7 @@ export class SessionManager {
           rows: 1,
           rowPassed: overall === 'passed' ? 1 : 0,
           rowFailed: overall === 'failed' ? 1 : 0,
+          blocked,
           flaky: 0,
           durationMs: session.steps.reduce((sum, s) => sum + (s.durationMs ?? 0), 0),
         },
@@ -627,7 +642,11 @@ export class SessionManager {
         ? { text: e, status: 'unverified' }
         : { ...e, status: e.status ?? 'unverified' }));
       result.expectations = expectations;
-      result.sessionSummary = summarizeSession(result);
+      result.sessionSummary = {
+        ...summarizeSession(result),
+        ...(session.finishError ? { finishError: session.finishError } : {}),
+        ...(session.autoSwitch ? { autoSwitch: session.autoSwitch } : {}),
+      };
       result.timeline = session.timeline ?? { consoleErrors: [], network: [], dialogs: [] };
       const report = buildReport(result);
       fs.writeFileSync(path.join(session.dir, 'report.html'), report.html, 'utf8');

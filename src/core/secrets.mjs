@@ -95,19 +95,19 @@ export function applySecrets(value, secrets = {}) {
  * 所有非空密钥值都参与脱敏（短值也必须处理，否则会泄漏）。
  * 替换按值长度降序，避免长值被短值先截断。
  */
+function escapeRegExp(text) {
+  return String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 export function redactSecrets(value, secrets = {}) {
   const pairs = Object.entries(secrets)
     .filter(([, v]) => typeof v === 'string' && v.length > 0)
     .sort((a, b) => b[1].length - a[1].length);
   if (pairs.length === 0) return value;
-  const replaceString = (text) => {
-    let out = text;
-    for (const [name, secret] of pairs) {
-      if (!out.includes(secret)) continue;
-      out = out.split(secret).join(`{{secret:${name}}}`);
-    }
-    return out;
-  };
+  const markerByValue = new Map(pairs.map(([name, secret]) => [secret, `{{secret:${name}}}`]));
+  // 单次 alternation：从左到右一次扫描，已替换出的 marker 不会被再次匹配（避免可重入污染）
+  const pattern = new RegExp(pairs.map(([, secret]) => escapeRegExp(secret)).join('|'), 'g');
+  const replaceString = (text) => text.replace(pattern, (match) => markerByValue.get(match) ?? match);
   const visit = (node) => {
     if (typeof node === 'string') return replaceString(node);
     if (Array.isArray(node)) return node.map(visit);
@@ -121,13 +121,20 @@ export function redactSecrets(value, secrets = {}) {
 
 const TEXT_EXTENSIONS = new Set(['.json', '.jsonl', '.txt', '.yml', '.yaml', '.html', '.htm', '.xml', '.csv', '.md', '.log']);
 
-/** 脱敏单个文件（仅文本类；二进制跳过）。返回是否改写。 */
+/** 脱敏单个文件（仅文本类；JSON/JSONL 走结构化脱敏，避免短值破坏 JSON）。返回是否改写。 */
 export function redactFile(filePath, secrets = {}) {
   if (Object.keys(secrets).length === 0) return false;
-  if (!TEXT_EXTENSIONS.has(path.extname(filePath).toLowerCase())) return false;
+  const ext = path.extname(filePath).toLowerCase();
+  if (!TEXT_EXTENSIONS.has(ext)) return false;
   try {
     const raw = fs.readFileSync(filePath, 'utf8');
-    const redacted = redactSecrets(raw, secrets);
+    let redacted;
+    if (ext === '.json' || ext === '.jsonl') {
+      redacted = redactJsonText(raw, ext, secrets);
+      if (redacted === null) redacted = redactSecrets(raw, secrets);
+    } else {
+      redacted = redactSecrets(raw, secrets);
+    }
     if (redacted !== raw) {
       fs.writeFileSync(filePath, redacted, 'utf8');
       return true;
@@ -136,6 +143,29 @@ export function redactFile(filePath, secrets = {}) {
     // 读取/写入失败不影响主流程
   }
   return false;
+}
+
+/** JSON/JSONL 结构化脱敏：只改字符串值，数字/布尔/结构保持不变 */
+function redactJsonText(raw, ext, secrets) {
+  if (ext === '.json') {
+    try {
+      const data = JSON.parse(raw);
+      return JSON.stringify(redactSecrets(data, secrets));
+    } catch {
+      return null;
+    }
+  }
+  const lines = raw.split('\n');
+  const out = [];
+  for (const line of lines) {
+    if (line.trim() === '') { out.push(line); continue; }
+    try {
+      out.push(JSON.stringify(redactSecrets(JSON.parse(line), secrets)));
+    } catch {
+      out.push(redactSecrets(line, secrets));
+    }
+  }
+  return out.join('\n');
 }
 
 /** 递归脱敏目录内所有文本文件（证据目录、keep 的 runDir）。 */

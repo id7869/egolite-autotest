@@ -139,8 +139,65 @@ test('StepIR：tableCell 需要 column，rowByKey 需要 rowKey', () => {
 test('StepIR：dependsOn 与 expectation 校验', () => {
   assert.equal(validateStep({ id: 's1', action: 'reload', dependsOn: ['s0'] }).ok, true);
   assert.equal(validateStep({ id: 's2', action: 'reload', dependsOn: 's0' }).ok, false);
-  assert.equal(validateStep({ id: 's3', action: 'reload', expectation: 0 }).ok, true);
+  // expectation 只对 assert 步骤生效
+  assert.equal(validateStep({ id: 's3', action: 'reload', expectation: 0 }).ok, false);
+  assert.equal(validateStep({
+    id: 's3b', action: 'assert', target: { by: 'css', selector: 'td' },
+    assert: { kind: 'text', expected: 'x' }, expectation: 0,
+  }).ok, true);
   assert.equal(validateStep({ id: 's4', action: 'reload', expectation: {} }).ok, false);
+});
+
+test('会话：整批 blocked 不得报 passed（执行器失败标志 + 报告）', async () => {
+  const root = tmpRoot();
+  const runner = async (steps, opts = {}) => {
+    const results = (steps ?? []).map((s) => ({ id: s.id, action: s.action, status: 'blocked', blockedBy: 'x', durationMs: 0 }));
+    return { data: { spaceId: 1, spaceName: opts.spaceName, page: 'p1', url: 'u', title: 't', steps: results, failed: true, blockedCount: results.length } };
+  };
+  const mgr = new SessionManager({ runner, runsRoot: root });
+  const s = mgr.create({});
+  await mgr.addSteps(s.id, [{ id: 'b1', action: 'reload', dependsOn: ['typo'] }]);
+  const done = await mgr.finishSession(s.id);
+  const report = JSON.parse(fs.readFileSync(path.join(done.reportPath.replace(/report\.html$/, 'report.json')), 'utf8'));
+  assert.equal(report.status, 'failed');
+  assert.equal(report.stats.blocked, 1);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('会话：自动 activePage 失败不丢用户步骤（soft 合成步骤 + 不入 steps）', async () => {
+  const root = tmpRoot();
+  const runner = fakeRunner((call, steps, opts) => {
+    // 模拟自动 switchPage 失败：返回 failed 结果，但用户步骤仍执行
+    const results = (steps ?? []).map((s) => (s.id === '__auto_switch__'
+      ? { id: s.id, action: s.action, status: 'failed', error: { category: 'LOCATOR_NOT_FOUND', message: 'no page' }, durationMs: 0 }
+      : { id: s.id, action: s.action, status: 'passed', durationMs: 1 }));
+    return { steps: results, failed: true };
+  });
+  const mgr = new SessionManager({ runner, runsRoot: root });
+  const s = mgr.create({});
+  await mgr.addSteps(s.id, [{ id: 'n1', action: 'newPage', label: 'tmp' }]);
+  await mgr.addSteps(s.id, [{ id: 'u1', action: 'reload' }, { id: 'u2', action: 'reload' }]);
+  const view = mgr.view(mgr.get(s.id));
+  assert.ok(view.steps.some((x) => x.id === 'u1') && view.steps.some((x) => x.id === 'u2'), '用户步骤不得被丢弃');
+  assert.ok(!view.steps.some((x) => x.id === '__auto_switch__'), '合成步骤不进 steps');
+  assert.equal(view.autoSwitch.status, 'failed');
+  assert.equal(view.activePage, null, '自动切换失败应清空陈旧 activePage');
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('secret：脱敏不可重入污染（短值/子串）', async () => {
+  const { redactSecrets } = await import('../src/core/secrets.mjs');
+  const out = redactSecrets('pw=abcdef note=secret', { A: 'abcdef', B: 'secret' });
+  assert.equal(out, 'pw={{secret:A}} note={{secret:B}}');
+  // JSON 结构化脱敏不破坏数字
+  const { redactFile } = await import('../src/core/secrets.mjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nl-secret-json-'));
+  const file = path.join(dir, 'r.json');
+  fs.writeFileSync(file, JSON.stringify({ n: 1, s: 'v1' }), 'utf8');
+  redactFile(file, { ONE: '1' });
+  const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(parsed.n, 1, '数字不应被改成字符串标记');
+  fs.rmSync(dir, { recursive: true, force: true });
 });
 
 /* ------------------------------ 会话能力 ------------------------------ */
@@ -150,7 +207,7 @@ function fakeRunner(behavior) {
   const fn = async (steps, opts = {}) => {
     calls.push({ steps, opts });
     const outcome = behavior(calls.length, steps, opts) ?? {};
-    const results = (steps ?? []).map((s) => ({
+    const results = outcome.steps ?? (steps ?? []).map((s) => ({
       id: s.id,
       action: s.action,
       status: outcome.failed ? 'failed' : (s.blocked ? 'blocked' : 'passed'),
@@ -227,6 +284,26 @@ test('会话：takeover 传入 takeover 选项', async () => {
   await mgr.takeover(s.id);
   const call = runner.calls[runner.calls.length - 1];
   assert.equal(call.opts.takeover, true);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('会话：finish(keep) 后 resume 走 claim 并可续跑', async () => {
+  const root = tmpRoot();
+  const calls = [];
+  const runner = async (steps, opts = {}) => {
+    calls.push({ steps, opts });
+    return { data: { spaceId: 1, spaceName: opts.spaceName, page: 'p1', url: 'u', title: 't', steps: (steps ?? []).map((x) => ({ id: x.id, action: x.action, status: 'passed', durationMs: 1 })), failed: false } };
+  };
+  const mgr = new SessionManager({ runner, runsRoot: root });
+  const s = mgr.create({});
+  await mgr.addSteps(s.id, [{ id: 'a', action: 'reload' }]);
+  await mgr.setKeepPages(s.id, ['p1']);
+  await mgr.finishSession(s.id);
+  const view = await mgr.resume(s.id);
+  assert.equal(view.status, 'created');
+  const resumeCall = calls[calls.length - 1];
+  assert.equal(resumeCall.opts.resume, true);
+  assert.equal(resumeCall.opts.claim, true);
   fs.rmSync(root, { recursive: true, force: true });
 });
 

@@ -225,6 +225,11 @@ async function resolveInFrame(page, candidate) {
       }
 
       hits = [...new Set(hits)];
+      if (typeof then.nth === 'number') {
+        const idx = then.nth < 0 ? hits.length + then.nth : then.nth;
+        if (idx < 0 || idx >= hits.length) return { ok: false, code: 'LOCATOR_NTH_OUT_OF_RANGE', count: hits.length };
+        hits = [hits[idx]];
+      }
       if (hits.length === 0) return { ok: false, code: 'LOCATOR_NOT_FOUND_IN_FRAME' };
       if (hits.length > 1) return { ok: false, code: 'LOCATOR_AMBIGUOUS_IN_FRAME', count: hits.length };
       hits[0].setAttribute(attr, token);

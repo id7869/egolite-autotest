@@ -150,6 +150,8 @@ export function buildExecutorInput(inputSteps, options = {}) {
     ...(options.takeover ? { takeover: true } : {}),
     // 恢复既有 Space（按 ownership 选择 taskSpace/takeOverTaskSpace/claimTaskSpace，不新建）
     ...(options.resume ? { resume: true } : {}),
+    // 显式 claim（finish({keep}) 后继续；配合 keepPages）
+    ...(options.claim ? { claim: true } : {}),
     // finish 时保留的标签页（ego 原生 finish({keep})）
     ...(options.keepPages && options.keepPages.length > 0 ? { keepPages: options.keepPages } : {}),
     // 失败即停 / 失败继续：必须透传，否则执行器恒按 true 处理
@@ -216,13 +218,18 @@ export async function executeSteps(inputSteps, options = {}) {
       // 恢复/接管类错误给出明确 HTTP 语义（不伪装成 500 内部错误）
       if (err.code === 'EGO_SPACE_NOT_FOUND') err.httpStatus = 409;
       else if (err.code === 'CAPABILITY_UNAVAILABLE') err.httpStatus = 501;
+      else if (err.code === 'HUMAN_CONTROL' || /EGO_TASK_SPACE_USER_IN_CONTROL/.test(String(err.message ?? ''))) {
+        err.code = 'HUMAN_CONTROL';
+        err.httpStatus = 409;
+      }
       throw err;
     }
 
     // 视觉断言：Node 侧比对
     finalizeVisualAssertions(steps, result.data?.steps);
     if (result.data) {
-      result.data.failed = (result.data.steps ?? []).some((s) => s.status === 'failed');
+      result.data.failed = (result.data.steps ?? []).some((s) => s.status === 'failed' || s.status === 'blocked');
+      result.data.blockedCount = (result.data.steps ?? []).filter((s) => s.status === 'blocked').length;
     }
     // 产物脱敏：把已解析的密钥值回填为 {{secret:NAME}}（结果里可能含填过的密码/回显）
     if (hasSecrets) {
@@ -230,12 +237,6 @@ export async function executeSteps(inputSteps, options = {}) {
       if (result.error) result.error = redactSecrets(result.error, secrets);
     }
     const stderr = hasSecrets ? redactSecrets(run.stderr, secrets) : run.stderr;
-
-    // --keep 的 runDir 里 input.json/result.json 含已解析明文：返回前脱敏
-    if (options.keepRunDir && hasSecrets) {
-      redactFile(inputPath, secrets);
-      redactFile(outputPath, secrets);
-    }
 
     return { ...result, exitCode: run.exitCode, stderr, runDir: options.keepRunDir ? runDir : null };
   } catch (error) {
@@ -251,7 +252,15 @@ export async function executeSteps(inputSteps, options = {}) {
     }
     throw error;
   } finally {
-    // 超时/取消/异常也必须清理临时目录（P2-1）
-    if (!options.keepRunDir) fs.rmSync(runDir, { recursive: true, force: true });
+    if (options.keepRunDir) {
+      // 所有退出路径（成功/顶层失败/超时/取消）都必须先脱敏再保留临时目录
+      if (hasSecrets) {
+        redactFile(inputPath, secrets);
+        redactFile(outputPath, secrets);
+      }
+    } else {
+      // 超时/取消/异常也必须清理临时目录（P2-1）
+      fs.rmSync(runDir, { recursive: true, force: true });
+    }
   }
 }

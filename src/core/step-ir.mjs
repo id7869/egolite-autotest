@@ -43,6 +43,9 @@ export function validateStep(step) {
   if (step.expectation !== undefined && typeof step.expectation !== 'string' && typeof step.expectation !== 'number') {
     push('ACTION_FIELD_INVALID', 'expectation 必须是预期文本或索引', 'expectation');
   }
+  if (step.expectation !== undefined && step.action !== ASSERT_ACTION) {
+    push('ACTION_FIELD_INVALID', 'expectation 只对 assert 步骤生效', 'expectation');
+  }
   if (step.target && !isValidTarget(step.target)) {
     push('TARGET_INVALID', 'target 形状不合法（需要 by/ref，或 candidates 数组）', 'target');
   }
@@ -63,9 +66,6 @@ export function validateStep(step) {
       } else {
         const meta = ASSERTIONS[kind];
         if (meta.target && !step.target) push('ASSERT_TARGET_REQUIRED', `断言 ${kind} 需要 target`, 'target');
-        if (step.target && !isValidTarget(step.target)) {
-          push('TARGET_INVALID', 'target 形状不合法（需要 by，或 candidates 数组）', 'target');
-        }
         // visual 的「期望」是基线文件，不需要 expected
         if (meta.expected !== undefined && kind !== 'visual' && step.assert.expected === undefined) {
           push('ASSERT_EXPECTED_REQUIRED', `断言 ${kind} 需要 expected`, 'assert.expected');

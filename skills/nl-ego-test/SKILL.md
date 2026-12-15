@@ -77,7 +77,7 @@ node skills/nl-ego-test/scripts/api.mjs promote case_xxx steps.json
 
 每个步骤返回：
 - `status`：passed / failed / soft-failed / retrying / blocked
-- `error.category`：15 类之一（见 `references/error-categories.md`）
+- `error.category`：17 类之一（见 `references/error-categories.md`）
 - `escalation`：交互升级记录（R0→R3）
 - `evidence`：失败现场（snapshot / interactive / console / network / screenshot / files）
 - `degraded`：能力降级说明（如截图→快照）

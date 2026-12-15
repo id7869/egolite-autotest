@@ -194,20 +194,41 @@ async function readTableRow(page, css, assertion) {
       const el = find(a.raw);
       const scope = el ? (el.closest("table") ?? el) : document;
       const tables = el && el.tagName === "TABLE" ? [el] : [...scope.querySelectorAll("table")];
-      const table = tables[0] ?? scope;
-      let headerCells = [...table.querySelectorAll("thead th")];
-      if (headerCells.length === 0) {
-        const first = [...table.querySelectorAll("tr")].find((tr) => tr.querySelector("th"));
-        if (first) headerCells = [...first.querySelectorAll("th")];
-      }
-      const headers = headerCells.map((th) => norm(th.textContent));
-      const colIndex = (name) => {
+      const list = tables.length > 0 ? tables : (scope.tagName === "TABLE" ? [scope] : []);
+      if (list.length === 0) return { __error: "TABLE_NOT_FOUND" };
+      const headersOf = (t) => {
+        let cells = [...t.querySelectorAll("thead th")];
+        if (cells.length === 0) {
+          const first = [...t.querySelectorAll("tr")].find((tr) => tr.querySelector("th"));
+          if (first) cells = [...first.querySelectorAll("th")];
+        }
+        return { cells, names: cells.map((th) => norm(th.textContent)) };
+      };
+      const colIndexFor = (t, name) => {
         if (typeof name === "number") return name;
         const wanted = norm(name);
-        const exact = headers.findIndex((h) => h === wanted);
+        const names = headersOf(t).names;
+        const exact = names.findIndex((h) => h === wanted);
         if (exact >= 0) return exact;
-        return headers.findIndex((h) => h.includes(wanted));
+        return names.findIndex((h) => h.includes(wanted));
       };
+      // vxe 固定列会拆成多个 table：按目标列/行键选择包含必要表头的表
+      let table = list[0];
+      if (typeof a.column !== "number" || a.rowKey) {
+        const needs = [];
+        if (typeof a.column !== "number") needs.push(a.column);
+        if (a.rowKey) needs.push(...Object.keys(a.rowKey));
+        const found = list.find((t) => needs.every((n) => colIndexFor(t, n) >= 0));
+        if (found) table = found;
+      }
+      if (typeof a.column !== "number") {
+        const idx = colIndexFor(table, a.column);
+        if (idx < 0) return { __error: "COLUMN_NOT_FOUND: " + a.column };
+      }
+      if (a.rowKey) {
+        const missing = Object.keys(a.rowKey).find((k) => colIndexFor(table, k) < 0);
+        if (missing !== undefined) return { __error: "COLUMN_NOT_FOUND: " + missing };
+      }
       const bodyRows = [...table.querySelectorAll("tbody tr")];
       const rows = (bodyRows.length > 0 ? bodyRows : [...table.querySelectorAll("tr")].filter((tr) => !tr.closest("thead") && !tr.querySelector("th")))
         .filter((tr) => tr.cells && tr.cells.length > 0);
@@ -224,21 +245,25 @@ async function readTableRow(page, css, assertion) {
         if (!key) return true;
         const cells = [...tr.cells].map((td) => norm(td.textContent));
         return Object.entries(key).every(([k, v]) => {
-          const idx = colIndex(k);
+          const idx = colIndexFor(table, k);
           if (idx < 0 || cells[idx] === undefined) return false;
           const want = norm(v);
           return exact ? cells[idx] === want : cells[idx].includes(want);
         });
       };
       const hit = unique.find(matches);
-      if (!hit) return null;
+      if (!hit) return { __error: "ROW_NOT_FOUND" };
       if (a.kind === "rowByKey") return norm(hit.textContent);
-      const idx = colIndex(a.column);
-      if (idx < 0) return null;
+      const idx = colIndexFor(table, a.column);
+      if (idx < 0) return { __error: "COLUMN_NOT_FOUND: " + a.column };
       const cell = hit.cells[idx];
       return cell ? norm(cell.textContent) : null;
     }`;
-  return withQuery(page, source, { raw: css, kind: assertion.kind, column: assertion.column, rowKey: assertion.rowKey ?? null, exact: assertion.exact });
+  const result = await withQuery(page, source, { raw: css, kind: assertion.kind, column: assertion.column, rowKey: assertion.rowKey ?? null, exact: assertion.exact });
+  if (result && typeof result === 'object' && result.__error) {
+    throw new AssertionError(`表格断言失败：${result.__error}`, { kind: assertion.kind, tableError: result.__error });
+  }
+  return result;
 }
 
 /**
