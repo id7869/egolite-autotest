@@ -158,9 +158,9 @@ try {
   );
   const coordsSteps = new Map((coords.data?.steps ?? []).map((x) => [x.id, x]));
   const innerClicks = coordsSteps.get('r3')?.result?.inner ?? [];
-  const innerHit = innerClicks.some((c) => Math.abs(c.x - 60) <= 4 && Math.abs(c.y - 32) <= 4);
+  const innerHit = innerClicks.some((c) => c.trusted === true && Math.abs(c.x - 60) <= 4 && Math.abs(c.y - 32) <= 4);
   check('iframe 内 R1 不误点顶层元素', coordsSteps.get('r3')?.result?.danger === 0 && coordsSteps.get('r3')?.result?.result !== 'DANGER-CLICKED', JSON.stringify(coordsSteps.get('r3')?.result ?? null));
-  check('iframe 内 R1 确实点中目标（双边断言）', innerHit, JSON.stringify(innerClicks));
+  check('iframe 内 R1 确实点中目标（trusted 双边断言）', innerHit && (coordsSteps.get('r2')?.escalation ?? []).some((e) => e.round === 'R1'), JSON.stringify({ innerClicks, escalation: coordsSteps.get('r2')?.escalation }));
 
   // iframe border：R1 坐标必须扣除 border（内容盒换算）
   const borderRun = await executeSteps(
@@ -173,8 +173,37 @@ try {
   );
   const borderSteps = new Map((borderRun.data?.steps ?? []).map((x) => [x.id, x]));
   const borderInner = borderSteps.get('b3')?.result?.inner ?? [];
-  const borderHit = borderInner.some((c) => Math.abs(c.x - 60) <= 5 && Math.abs(c.y - 32) <= 5);
-  check('iframe border 下 R1 仍点中目标', borderSteps.get('b3')?.result?.danger === 0 && borderHit, JSON.stringify(borderSteps.get('b3')?.result ?? null));
+  const borderHit = borderInner.some((c) => c.trusted === true && Math.abs(c.x - 60) <= 5 && Math.abs(c.y - 32) <= 5);
+  check('iframe border 下 R1 仍点中目标', borderSteps.get('b3')?.result?.danger === 0 && borderHit && (borderSteps.get('b2')?.escalation ?? []).some((e) => e.round === 'R1'), JSON.stringify({ result: borderSteps.get('b3')?.result ?? null, escalation: borderSteps.get('b2')?.escalation }));
+
+  // 语义定位点击只触发一次（R0 生效后不得再 R1 重复业务动作）
+  const onceRun = await executeSteps(
+    [
+      { id: 'o1', action: 'goto', url: `${base}/app.html` },
+      { id: 'o1b', action: 'fill', target: { by: 'label', text: '用户名' }, value: '张三' },
+      { id: 'o2', action: 'click', target: { by: 'role', role: 'button', name: '提交' } },
+      { id: 'o3', action: 'evaluate', expression: '() => ({ counter: document.getElementById("counter")?.textContent, submitted: window.__appState?.submitted })' },
+    ],
+    { spaceName: `nl-native-once-${Date.now()}`, finish: true, stopOnFailure: false, timeoutMs: 60000 },
+  );
+  const onceSteps = new Map((onceRun.data?.steps ?? []).map((x) => [x.id, x]));
+  check('语义定位点击只触发一次（无重复 R1）', onceSteps.get('o2')?.status === 'passed' && onceSteps.get('o3')?.result?.counter === '1' && onceSteps.get('o3')?.result?.submitted === 1 && (onceSteps.get('o2')?.escalation ?? []).length === 0, JSON.stringify({ result: onceSteps.get('o3')?.result, escalation: onceSteps.get('o2')?.escalation }));
+
+  // iframe border+transform / border+padding：R1 仍须落在目标且不得点到 iframe 内相邻按钮
+  for (const [tag, pageName] of [['scale', 'coords-scale.html'], ['padding', 'coords-pad.html']]) {
+    const run = await executeSteps(
+      [
+        { id: 'x1', action: 'goto', url: `${base}/${pageName}` },
+        { id: 'x2', action: 'click', target: { by: 'css', selector: '#innerBox' }, timeoutMs: 8000 },
+        { id: 'x3', action: 'evaluate', expression: '() => ({ inner: (document.getElementById("frame")?.contentWindow?.__inner) || [], danger: (document.getElementById("frame")?.contentWindow?.__innerDanger) || 0, escalation: null })' },
+      ],
+      { spaceName: `nl-native-${tag}-${Date.now()}`, finish: true, stopOnFailure: false, timeoutMs: 60000 },
+    );
+    const m = new Map((run.data?.steps ?? []).map((x) => [x.id, x]));
+    const clicks = m.get('x3')?.result?.inner ?? [];
+    const hit = clicks.some((c) => c.trusted === true && Math.abs(c.x - 60) <= 5 && Math.abs(c.y - 32) <= 5);
+    check(`iframe ${tag} 下 R1 点中目标且不误点相邻`, hit && m.get('x3')?.result?.danger === 0 && (m.get('x2')?.escalation ?? []).some((e) => e.round === 'R1'), JSON.stringify({ result: m.get('x3')?.result ?? null, escalation: m.get('x2')?.escalation }));
+  }
 
   // blocked-only（真实执行器）：整批依赖未知 id → blockedCount=1 且 failed=true
   const blockedRun = await executeSteps(

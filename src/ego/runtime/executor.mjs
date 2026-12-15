@@ -1107,8 +1107,8 @@ async function interact(ctx, step, record, action) {
   // 无 verify 的点击类动作：用「DOM 变化 / 导航 / 网络 / 目标状态 / 原生回执」做默认效果探测，
   // 避免点了没反应也一路 passed（P1-4）。allowNoEffect:true 可显式放宽。
   const probeEnabled = !step.verify && step.allowNoEffect !== true && ['click', 'rightclick', 'dblclick'].includes(action);
-  const withProbe = async (selector, fn) => {
-    const probe = probeEnabled ? await beginEffectProbe(ctx, page, selector, step.effectWindowMs) : null;
+  const withProbe = async (selector, fn, probeTarget = step.target) => {
+    const probe = probeEnabled ? await beginEffectProbe(ctx, page, selector, step.effectWindowMs, probeTarget) : null;
     let receipt = null;
     try {
       receipt = await fn();
@@ -1116,23 +1116,35 @@ async function interact(ctx, step, record, action) {
       // 原生对话框打开时 ego 的 evaluate/click 可能抛错：这是「点击已生效」，不是失败
       if (dialogIsOpen(ctx) || /PageDialogOpened|dialog/i.test(String(error?.message ?? error))) {
         record.dialogOpened = true;
-        return true;
+        return { ok: true, nonObservable: false };
       }
       throw error;
     }
     if (receipt) record.receipt = receipt;
     // 原生回执优先：动作本身已观察到 popup/dialog 即视为生效（比 DOM 探针更可靠）
-    if (receipt && (receipt.dialog || (Array.isArray(receipt.popups) && receipt.popups.length > 0))) return true;
-    if (!probeEnabled) return verifyEffect(page, step);
-    return probeHasEffect(page, ctx, probe);
+    if (receipt && (receipt.dialog || (Array.isArray(receipt.popups) && receipt.popups.length > 0))) {
+      return { ok: true, nonObservable: false };
+    }
+    if (!probeEnabled) return { ok: await verifyEffect(page, step), nonObservable: false };
+    const ok = await probeHasEffect(page, ctx, probe);
+    return { ok, nonObservable: Boolean(probe?.nonObservable) };
   };
 
   // R0: DOM 动作
   const resolved = await resolveTarget(page, step.target);
   record.effectiveLocator = resolved.selector;
   try {
-    if (await withProbe(resolved.selector, () => performAction(page, resolved.selector, action, step))) return;
+    const r0 = await withProbe(resolved.selector, () => performAction(page, resolved.selector, action, step));
+    if (r0.ok) return;
     attempts.push({ round: 'R0', result: 'no-effect' });
+    if (r0.nonObservable) {
+      // 语义定位无法布设 DOM 探针（如 ref）：只允许 R0 一次，避免重复触发业务动作后再次点击
+      record.escalation = attempts;
+      const err = new Error(`交互未生效（非 CSS 定位，已避免重复点击）：${action} ${JSON.stringify(step.target)}；可改用 role/css 或设 allowNoEffect:true`);
+      err.code = 'ACTION_NO_EFFECT';
+      err.attempts = attempts;
+      throw err;
+    }
   } catch (error) {
     attempts.push({ round: 'R0', result: error.message });
   }
@@ -1145,11 +1157,11 @@ async function interact(ctx, step, record, action) {
     const pos = css ? await centerOf(page, css) : null;
     if (pos) {
       try {
-        const ok = await withProbe(`loc=css:${css}`, () => page.mouse.click(pos.x, pos.y, {
+        const r1 = await withProbe(`loc=css:${css}`, () => page.mouse.click(pos.x, pos.y, {
           ...(action === 'rightclick' ? { button: 'right' } : {}),
           ...(action === 'dblclick' ? { clickCount: 2 } : {}),
         }));
-        if (ok) {
+        if (r1.ok) {
           record.escalation = attempts.concat({ round: 'R1', result: 'ok' });
           return;
         }
@@ -1164,8 +1176,8 @@ async function interact(ctx, step, record, action) {
   try {
     const ancestor = css ? await interactiveAncestor(page, css) : null;
     if (ancestor) {
-      const ok = await withProbe(ancestor, () => page.click(ancestor, { timeout }));
-      if (ok) {
+      const r2 = await withProbe(ancestor, () => page.click(ancestor, { timeout }));
+      if (r2.ok) {
         record.escalation = attempts.concat({ round: 'R2', result: 'ok' });
         return;
       }
@@ -1177,11 +1189,11 @@ async function interact(ctx, step, record, action) {
 
   // R3: 键盘
   try {
-    const ok = await withProbe(resolved.selector, async () => {
+    const r3 = await withProbe(resolved.selector, async () => {
       await page.focus(resolved.selector, { timeout });
       await page.keyboard.press('Enter');
-    });
-    if (ok) {
+    }, resolved);
+    if (r3.ok) {
       record.escalation = attempts.concat({ round: 'R3', result: 'ok' });
       return;
     }
@@ -1255,11 +1267,34 @@ function dialogIsOpen(ctx) {
 }
 
 /** 点击前布设效果探针（DOM 变更 / URL / 目标状态 / 对话框 / 新页签） */
-async function beginEffectProbe(ctx, page, selector, windowMs) {
-  const raw = String(selector ?? '').startsWith('loc=css:') ? String(selector).slice('loc=css:'.length) : String(selector ?? '');
-  // 非 CSS 选择器（@ref / loc=role / xpath 等）无法直接 querySelector：置空，仅用 DOM 变更/URL/回执判定
-  const cssLike = /^(@|ref=|xpath=|loc=(role|href):)/.test(String(selector ?? '')) ? '' : raw;
-  const url = page.url();
+async function beginEffectProbe(ctx, page, selector, windowMs, target) {
+  let effective = String(selector ?? '');
+  let raw = effective.startsWith('loc=css:') ? effective.slice('loc=css:'.length) : effective;
+  const isNonCss = (sel) => /^(@|ref=|xpath=|loc=(role|href):)/.test(String(sel ?? ''));
+  // 语义定位：先转成标记 CSS 再布探针，避免 R0 已生效却因看不到 DOM 而再次 R1（重复业务动作）
+  if (isNonCss(effective) && target) {
+    try {
+      const css = await resolveCss(page, target);
+      effective = `loc=css:${css}`;
+      raw = css;
+    } catch {}
+  }
+  const cssLike = isNonCss(effective) ? '' : raw;
+  let pagesBefore = 0;
+  try { pagesBefore = (await ctx.task.pages()).length; } catch {}
+  const base = {
+    url: await Promise.resolve(page.url()).catch(() => ''),
+    selector: cssLike,
+    windowMs,
+    startedAt: Date.now(),
+    pagesBefore,
+    dialogsBefore: (ctx.pump?.snapshot('dialog') ?? []).length,
+  };
+  if (!cssLike) {
+    // 无法布设 DOM 探针（如 ref）：只用 URL/对话框/新页签判定，并禁止后续升级重复点击
+    return { ...base, nonObservable: true };
+  }
+  const url = base.url;
   const ok = await page.evaluate((sel) => {
     try { window.__nlProbe?.obs?.forEach((o) => o.disconnect()); } catch {}
     // 收集主文档 + 同源 iframe + open shadow root，供元素定位与 MutationObserver 使用
@@ -1347,16 +1382,7 @@ async function beginEffectProbe(ctx, page, selector, windowMs) {
   // 先观察 300ms，把页面自身定时器/动画变更的节点记入基线，点击后只认「新节点」的变更
   await page.waitForTimeout(300);
   await page.evaluate(() => { if (window.__nlProbe) window.__nlProbe.phase = 'after'; return true; }).catch(() => false);
-  let pagesBefore = 0;
-  try { pagesBefore = (await ctx.task.pages()).length; } catch {}
-  return {
-    url,
-    selector: cssLike,
-    windowMs,
-    startedAt: Date.now(),
-    pagesBefore,
-    dialogsBefore: (ctx.pump?.snapshot('dialog') ?? []).length,
-  };
+  return base;
 }
 
 /** 效果判定：DOM 变更 / URL 变化 / 网络活动 / 目标状态变化；轮询窗口内任一发生即算生效 */
@@ -1365,6 +1391,18 @@ async function probeHasEffect(page, ctx, probe) {
   // 确定性信号：DOM 变更 / URL / 目标状态 / 原生对话框 / 新页签。
   // 不比较网络事件总数——浏览器扩展/后台请求会造成随机命中（flaky）。
   const deadline = Date.now() + (probe.windowMs ?? 1200);
+  if (probe.nonObservable) {
+    while (Date.now() < deadline) {
+      await page.waitForTimeout(150);
+      if (dialogOpenedSince(ctx, probe.startedAt) || dialogIsOpen(ctx)) return true;
+      try {
+        const pagesNow = (await ctx.task.pages()).length;
+        if (pagesNow > (probe.pagesBefore ?? 0)) return true;
+      } catch {}
+      if ((await Promise.resolve(page.url()).catch(() => '')) !== probe.url) return true;
+    }
+    return false;
+  }
   while (Date.now() < deadline) {
     await page.waitForTimeout(150);
     // 1) 原生 confirm/alert/prompt：打开即生效；且此时不能再 evaluate（PageDialogOpenedError）
@@ -1398,7 +1436,7 @@ async function probeHasEffect(page, ctx, probe) {
     if (state?.dialogError) return true;
     if (!state) {
       // 页面在导航：URL 变了就是生效
-      if (page.url() !== probe.url) return true;
+      if ((await Promise.resolve(page.url()).catch(() => '')) !== probe.url) return true;
       continue;
     }
     if (state.dom && state.count > 0) return true;
@@ -1466,19 +1504,20 @@ async function centerOf(page, css) {
       try { frameEl = win.frameElement; } catch (e) { return null; } // 跨域无法换算
       if (!frameEl) return null;
       const fr = frameEl.getBoundingClientRect();
-      // getBoundingClientRect 是边框盒：先扣 border，再按内容盒缩放
+      // fr 是（可能被 transform 缩放的）边框盒；offsetWidth/Height 是未缩放的布局尺寸。
+      // 内容区原点 = 边框盒左上 + (border + padding) × scale，不能用未缩放的 border 直接减。
       let cs;
       try { cs = win.getComputedStyle(frameEl); } catch (e) { return null; }
       const bl = parseFloat(cs.borderLeftWidth) || 0;
       const bt = parseFloat(cs.borderTopWidth) || 0;
-      const br = parseFloat(cs.borderRightWidth) || 0;
-      const bb = parseFloat(cs.borderBottomWidth) || 0;
-      const cw = frameEl.clientWidth || (fr.width - bl - br);
-      const ch = frameEl.clientHeight || (fr.height - bt - bb);
-      const scaleX = cw ? (fr.width - bl - br) / cw : 1;
-      const scaleY = ch ? (fr.height - bt - bb) / ch : 1;
-      x = fr.x + bl + x * scaleX;
-      y = fr.y + bt + y * scaleY;
+      const pl = parseFloat(cs.paddingLeft) || 0;
+      const pt = parseFloat(cs.paddingTop) || 0;
+      const layoutW = frameEl.offsetWidth || 0;
+      const layoutH = frameEl.offsetHeight || 0;
+      const scaleX = layoutW ? fr.width / layoutW : 1;
+      const scaleY = layoutH ? fr.height / layoutH : 1;
+      x = fr.x + (bl + pl) * scaleX + x * scaleX;
+      y = fr.y + (bt + pt) * scaleY + y * scaleY;
       win = frameEl.ownerDocument?.defaultView;
     }
     if (win !== window) return null;

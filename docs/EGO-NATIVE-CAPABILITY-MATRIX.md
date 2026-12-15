@@ -242,7 +242,7 @@ created → running ⇄ waiting_human(agentDelegatedToUser)
 - 稳定 input 才用 `setInputFiles`；重渲染后重新解析。
 - 上传后核验：行出现、"待上传→已上传"状态、数量/分类。
 - 附件矩阵：用例声明必需分类；UI 缺入口 → `systemDefect`，附证据（本次"其他材料"即此类）。
-- 下载：先 arm `waitForEvent("download")`，`saveAs` 到绝对路径，记录 url/filename。
+- 下载：`waitForDownload` 必须带 `trigger`（框架先 arm `waitForEvent("download")` 再点击），`saveAs` 到绝对路径，记录 url/filename；仅“上一步已点击”无法捕获下载。
 
 ### 4.7 快照策略（P1）
 

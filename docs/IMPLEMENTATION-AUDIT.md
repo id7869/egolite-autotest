@@ -18,7 +18,7 @@
 | **P2 增强** | **4/4 完成（P2-1 受环境限制时诚实降级）** |
 | **工程化** | ✅ CI 工作流 + 本地门禁脚本 |
 
-**验证基线**：单测 **162** 项全绿；通用回归 103 步（102 通过 + 1 预期软失败）；进阶套件 2/2（并发 2）；skill 自检 5/5；HTTP 服务真机端到端通过。
+**验证基线**：单测 **166** 项全绿；通用回归 103 步（102 通过 + 1 预期软失败）；进阶套件 2/2（并发 2）；skill 自检 5/5；HTTP 服务真机端到端通过。
 
 **跨环境发布基线**：文本统一 LF 检出（`.gitattributes`）；Windows 默认 `core.autocrlf=true` 的干净克隆 `node scripts/ci-check.mjs` exit 0；CI 的 Ubuntu/Windows unit job 与本地门禁执行同一脚本；夹具站点为内置 Node 服务，不依赖 Python。
 
@@ -117,7 +117,7 @@
 ## 7. 复现验证
 
 ```bash
-# 单测（162 项）
+# 单测（166 项）
 node --test "tests/*.test.mjs"
 
 # CI 门禁（不含 ego）
@@ -255,7 +255,7 @@ node scripts/ci-check.mjs --with-ego → 全绿
 修复后基线：
 
 ```
-node --test "tests/*.test.mjs"      → 162 passed
+node --test "tests/*.test.mjs"      → 166 passed
 node scripts/generic-regression.mjs → 103 步：102 通过 + 1 预期软失败，0 失败
 node scripts/ci-check.mjs --with-ego → 全绿
 干净克隆（core.autocrlf=true）      → node scripts/ci-check.mjs → exit 0

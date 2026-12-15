@@ -701,6 +701,87 @@ test('HTTP：promote 无 secrets 给 warning；sessionId 复用会话 secrets �
   }
 });
 
+test('会话：/snapshot 无自动切换时清除旧 autoSwitch', async () => {
+  const root = tmpRoot();
+  let call = 0;
+  const runner = async (steps, opts = {}) => {
+    call += 1;
+    const results = (steps ?? []).map((s) => (s.id === '__auto_switch__' && call === 2
+      ? { id: s.id, action: s.action, status: 'failed', error: { category: 'LOCATOR_NOT_FOUND', message: 'ghost' }, durationMs: 0 }
+      : { id: s.id, action: s.action, status: 'passed', durationMs: 1, ...(s.id === 'snapshot' ? { snapshot: 'S' } : {}) }));
+    return { data: { spaceId: 1, spaceName: opts.spaceName, page: 'p1', url: 'u', title: 't', steps: results, failed: false } };
+  };
+  const mgr = new SessionManager({ runner, runsRoot: root });
+  const s = mgr.create({});
+  await mgr.addSteps(s.id, [{ id: 'n1', action: 'newPage', label: 'ghost' }]);
+  await mgr.addSteps(s.id, [{ id: 'u1', action: 'reload' }]);
+  assert.equal(mgr.view(mgr.get(s.id)).autoSwitch.status, 'failed');
+  await mgr.snapshot(s.id);
+  assert.equal(mgr.view(mgr.get(s.id)).autoSwitch, undefined, 'snapshot 无自动切换应清除旧记录');
+  assert.equal(mgr.view(mgr.get(s.id)).autoSwitchHistory.length, 1);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('会话：抛错后紧跟失败批次，errorHistory 仍保留', async () => {
+  const root = tmpRoot();
+  let call = 0;
+  const runner = async (steps, opts = {}) => {
+    call += 1;
+    if (call === 1) throw new Error('执行器崩溃');
+    return { data: { spaceId: 1, spaceName: opts.spaceName, page: 'p1', url: 'u', title: 't', steps: (steps ?? []).map((x) => ({ id: x.id, action: x.action, status: 'failed', error: { category: 'TIMEOUT', message: 'x' }, durationMs: 1 })), failed: true } };
+  };
+  const mgr = new SessionManager({ runner, runsRoot: root });
+  const s = mgr.create({});
+  await assert.rejects(() => mgr.addSteps(s.id, [{ id: 'e1', action: 'reload' }]));
+  await mgr.addSteps(s.id, [{ id: 'e2', action: 'reload' }]);
+  const done = await mgr.finishSession(s.id);
+  const report = JSON.parse(fs.readFileSync(done.reportPath.replace(/report\.html$/, 'report.json'), 'utf8'));
+  assert.equal(report.status, 'failed');
+  assert.equal(report.sessionSummary.errorHistory.length, 1);
+  assert.match(report.sessionSummary.errorHistory[0].error.message, /执行器崩溃/);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('HTTP：不存在的 casePath 返回 404，allowAdHoc 才放行', async () => {
+  const root = tmpRoot();
+  const { createFrameworkServer } = await import('../src/server/http.mjs');
+  const fw = createFrameworkServer({ workspaceRoot: root, runsRoot: path.join(root, 'runs'), runner: fakeRunner(() => ({})), port: 0 });
+  await new Promise((resolve) => fw.server.listen(0, '127.0.0.1', resolve));
+  const port = fw.server.address().port;
+  try {
+    const post = (body) => fetch(`http://127.0.0.1:${port}/api/sessions`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+    });
+    assert.equal((await post({ casePath: 'nope/missing.md' })).status, 404);
+    assert.equal((await post({ casePath: 'nope/missing.md', allowAdHoc: true })).status, 201);
+  } finally {
+    await new Promise((resolve) => fw.server.close(resolve));
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('HTTP：promote 对 setCookie 等字面量也给 warning', async () => {
+  const root = tmpRoot();
+  fs.mkdirSync(path.join(root, '测试用例'), { recursive: true });
+  fs.writeFileSync(path.join(root, '测试用例', 'p.md'), '# 测试用例模板\n\n- 用例名称：p\n- 被测地址：https://x/\n\n## 操作步骤\n\n1. 打开\n\n## 预期结果\n\n- ok\n', 'utf8');
+  const { createFrameworkServer } = await import('../src/server/http.mjs');
+  const runner = fakeRunner(() => ({}));
+  const fw = createFrameworkServer({ workspaceRoot: root, runsRoot: path.join(root, 'runs'), runner, port: 0 });
+  await new Promise((resolve) => fw.server.listen(0, '127.0.0.1', resolve));
+  const port = fw.server.address().port;
+  try {
+    const caseId = fw.registry.list()[0].id;
+    const steps = [{ id: 's1', action: 'setCookie', name: 'token', value: 'PlainToken123' }];
+    const res = await fetch(`http://127.0.0.1:${port}/api/cases/${caseId}/promote`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ steps }),
+    }).then((r) => r.json());
+    assert.ok(res.warning, '非 fill 类字面量也应给 warning');
+  } finally {
+    await new Promise((resolve) => fw.server.close(resolve));
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('报告：verified 徽标样式存在，覆盖率含 failed', async () => {
   const { renderHtmlReport, summarizeSession } = await import('../src/core/report.mjs');
   const result = {

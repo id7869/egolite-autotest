@@ -1,15 +1,18 @@
 <!doctype html>
 <html lang="zh-CN">
 <head><meta charset="utf-8"><title>Inner Box</title>
-<style>body{margin:0}#innerBox{margin:20px;width:80px;height:24px;background:#ddd}</style>
+<style>body{margin:0}#innerBox{margin:20px;width:80px;height:24px;background:#ddd}#danger2{position:absolute;left:0;top:0;width:24px;height:24px}</style>
 </head>
 <body>
+  <button id="danger2" type="button">danger2</button>
   <div id="innerBox">inner box</div>
   <script>
     window.__inner = [];
     document.getElementById('innerBox').addEventListener('click', (e) => {
-      window.__inner.push({ x: e.clientX, y: e.clientY });
+      window.__inner.push({ x: e.clientX, y: e.clientY, trusted: e.isTrusted });
     });
+    window.__innerDanger = 0;
+    document.getElementById('danger2').addEventListener('click', () => { window.__innerDanger += 1; });
   </script>
 </body>
 </html>

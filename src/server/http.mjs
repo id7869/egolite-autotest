@@ -294,11 +294,23 @@ async function getCase({ registry, params, query, workspaceRoot }) {
   return { body: { id: entry.id, relPath: entry.relPath, ...plan } };
 }
 
-/** 是否含会携带值的输入步骤（用于提示调用方确认凭据已脱敏） */
+/** 是否含任何非空字面量字符串（排除 {{...}} 引用/URL/定位字段），用于提示凭据可能未脱敏 */
 function hasValueSteps(steps) {
-  return (Array.isArray(steps) ? steps : []).some((s) => s && typeof s === 'object'
-    && ['fill', 'type', 'keyboardType', 'insertText', 'paste'].includes(s.action)
-    && typeof s.value === 'string' && s.value.length > 0);
+  const STRUCTURAL = new Set(['id', 'action', 'intent', 'url', 'pattern', 'key', 'selector', 'text', 'role', 'name', 'testId', 'href', 'expression', 'eventType', 'expected', 'kind', 'property', 'phrase', 'media', 'timezoneId', 'locale', 'userAgent', 'permission', 'setting', 'origin', 'policy', 'scope', 'root', 'current', 'saveAs', 'path', 'dir', 'reason', 'description', 'dateTime', 'coordinate', 'nameContains', 'hasText']);
+  let found = false;
+  const visit = (node, key) => {
+    if (found || node === null || node === undefined) return;
+    if (typeof node === 'string') {
+      if (node.length === 0 || key && STRUCTURAL.has(key)) return;
+      if (/\{\{.*\}\}/.test(node)) return;
+      found = true;
+      return;
+    }
+    if (Array.isArray(node)) { node.forEach((v) => visit(v, key)); return; }
+    if (typeof node === 'object') for (const [k, v] of Object.entries(node)) visit(v, k);
+  };
+  (Array.isArray(steps) ? steps : []).forEach((s) => visit(s, null));
+  return found;
 }
 
 async function promoteCase({ registry, params, body, sessions }) {
@@ -361,6 +373,10 @@ async function createSession({ sessions, registry, body, workspaceRoot }) {
       if (body?.allowExternalCasePath !== true) {
         throw Object.assign(new Error(`casePath 超出工作区：${casePath}`), { code: 'CASE_OUTSIDE_WORKSPACE', httpStatus: 403 });
       }
+    }
+    // 显式 casePath 必须存在（ad-hoc 会话请用 allowAdHoc:true 明确声明）
+    if (!fs.existsSync(absPath) && body?.allowAdHoc !== true) {
+      throw new SessionError('CASE_NOT_FOUND', `用例不存在：${casePath}`);
     }
   }
   // 无论 caseId 还是 casePath，都从用例解析预期结果（覆盖率追踪依赖）

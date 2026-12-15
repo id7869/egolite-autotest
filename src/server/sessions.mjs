@@ -242,6 +242,20 @@ export class SessionManager {
     return [{ id: '__auto_switch__', action: 'switchPage', label: target, auto: true, soft: true }, ...steps];
   }
 
+  /** autoSwitch 只表示当前批次；降级记录进 autoSwitchHistory（保留到收尾） */
+  #applyAutoSwitch(session, batchResults) {
+    const autoResult = (batchResults ?? []).find((r) => r.id === '__auto_switch__');
+    if (!autoResult) {
+      delete session.autoSwitch;
+      return;
+    }
+    const record = { at: nowIso(), status: autoResult.status, page: autoResult.label ?? null, error: autoResult.error ?? null };
+    session.autoSwitch = record;
+    if (record.status !== 'passed') {
+      session.autoSwitchHistory = [...(session.autoSwitchHistory ?? []), record].slice(-20);
+    }
+  }
+
   /**
    * 推导新的 activePage：
    * - 自动 switchPage 失败 → 清空（避免陈旧别名卡死后续批次）
@@ -372,18 +386,7 @@ export class SessionManager {
     // 记录（submittedSteps/steps 只记录用户提交的步骤，不含自动插入的 switchPage）
     session.submittedSteps.push(...steps);
     const batchResults = result?.data?.steps ?? [];
-    const autoResult = batchResults.find((r) => r.id === '__auto_switch__');
-    if (autoResult) {
-      const record = { at: nowIso(), status: autoResult.status, page: autoResult.label ?? null, error: autoResult.error ?? null };
-      session.autoSwitch = record;
-      if (record.status !== 'passed') {
-        // 降级历史保留到收尾：后续成功批次不得抹掉“用户步骤曾跑在非预期页面”的证据
-        session.autoSwitchHistory = [...(session.autoSwitchHistory ?? []), record].slice(-20);
-      }
-    } else {
-      // 无自动切换步骤：autoSwitch 只表示本批次（历史保留在 autoSwitchHistory）
-      delete session.autoSwitch;
-    }
+    this.#applyAutoSwitch(session, batchResults);
     session.steps.push(...batchResults.filter((r) => r.id !== '__auto_switch__'));
     session.spaceId = result?.data?.spaceId ?? session.spaceId;
     session.pageAliases = result?.data?.pageAliases ?? session.pageAliases;
@@ -409,11 +412,18 @@ export class SessionManager {
     if (handoffStep) {
       session.status = 'waiting_human';
       session.handoff = handoffStep.handoff;
+      if (session.error) {
+        session.errorHistory = [...(session.errorHistory ?? []), { at: nowIso(), error: session.error }].slice(-20);
+        session.error = null;
+      }
     } else if (error) {
       session.status = 'error';
       session.error = { message: String(error?.message ?? error), code: error?.code ?? null };
     } else if (result?.data?.failed) {
-      // 失败但会话仍可继续（用户可修正后重试）
+      // 失败但会话仍可继续（用户可修正后重试）；先归档历史批次错误
+      if (session.error) {
+        session.errorHistory = [...(session.errorHistory ?? []), { at: nowIso(), error: session.error }].slice(-20);
+      }
       session.status = 'created';
       session.error = null;
     } else {
@@ -453,14 +463,7 @@ export class SessionManager {
     );
     const step = (result?.data?.steps ?? []).find((s) => s.id === 'snapshot') ?? result?.data?.steps?.[0];
     const batchResults = result?.data?.steps ?? [];
-    const autoResult = batchResults.find((r) => r.id === '__auto_switch__');
-    if (autoResult) {
-      const record = { at: nowIso(), status: autoResult.status, page: autoResult.label ?? null, error: autoResult.error ?? null };
-      session.autoSwitch = record;
-      if (record.status !== 'passed') {
-        session.autoSwitchHistory = [...(session.autoSwitchHistory ?? []), record].slice(-20);
-      }
-    }
+    this.#applyAutoSwitch(session, batchResults);
     session.activePage = this.#deriveActivePage(session, snapshotSteps, batchResults, result?.data);
     session.spaceId = result?.data?.spaceId ?? session.spaceId;
     session.pageAliases = result?.data?.pageAliases ?? session.pageAliases;
