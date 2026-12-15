@@ -92,11 +92,12 @@ export function applySecrets(value, secrets = {}) {
 
 /**
  * 脱敏：把已解析的密钥值回填为 `{{secret:NAME}}`，供产物落盘/报告使用。
- * 只替换长度 ≥ 4 的值，避免误伤短字符串。
+ * 所有非空密钥值都参与脱敏（短值也必须处理，否则会泄漏）。
+ * 替换按值长度降序，避免长值被短值先截断。
  */
 export function redactSecrets(value, secrets = {}) {
   const pairs = Object.entries(secrets)
-    .filter(([, v]) => typeof v === 'string' && v.length >= 4)
+    .filter(([, v]) => typeof v === 'string' && v.length > 0)
     .sort((a, b) => b[1].length - a[1].length);
   if (pairs.length === 0) return value;
   const replaceString = (text) => {
@@ -116,4 +117,44 @@ export function redactSecrets(value, secrets = {}) {
     return node;
   };
   return visit(value);
+}
+
+const TEXT_EXTENSIONS = new Set(['.json', '.jsonl', '.txt', '.yml', '.yaml', '.html', '.htm', '.xml', '.csv', '.md', '.log']);
+
+/** 脱敏单个文件（仅文本类；二进制跳过）。返回是否改写。 */
+export function redactFile(filePath, secrets = {}) {
+  if (Object.keys(secrets).length === 0) return false;
+  if (!TEXT_EXTENSIONS.has(path.extname(filePath).toLowerCase())) return false;
+  try {
+    const raw = fs.readFileSync(filePath, 'utf8');
+    const redacted = redactSecrets(raw, secrets);
+    if (redacted !== raw) {
+      fs.writeFileSync(filePath, redacted, 'utf8');
+      return true;
+    }
+  } catch {
+    // 读取/写入失败不影响主流程
+  }
+  return false;
+}
+
+/** 递归脱敏目录内所有文本文件（证据目录、keep 的 runDir）。 */
+export function redactDirectory(dir, secrets = {}) {
+  if (!dir || Object.keys(secrets).length === 0) return 0;
+  let count = 0;
+  const walk = (current) => {
+    let entries;
+    try {
+      entries = fs.readdirSync(current, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.isFile() && redactFile(full, secrets)) count += 1;
+    }
+  };
+  walk(dir);
+  return count;
 }

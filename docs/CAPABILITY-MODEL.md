@@ -7,7 +7,7 @@
 **当前实现（`node src/cli.mjs capabilities`）**：动作 **85** 个 / 断言 **34** 个 / 定位族 **12** 个 / 12 个动作分组。
 **通用回归**：`node scripts/generic-regression.mjs` → 103 步（102 通过 + 1 项预期软失败）。
 **套件回归**：`node src/cli.mjs suite tests/fixtures/suite.json` → 3 测试 / 5 行（含数据驱动）全过。
-**单测**：117 项。
+**单测**：148 项；**原生能力回归**：15 项（需 ego）。
 
 ---
 
@@ -76,7 +76,7 @@
 
 ### 2.5 页面与标签（12）
 
-`newPage` / `switchPage`（label/active/url）/ `closePage` / `tabs` / `adopt` / `release` / `screenshot` / `snapshot`（viewport/full_page/subtree+root）/ `info` / `pdf` / `mhtml` ✅
+`newPage` / `switchPage`（label/active/url）/ `closePage` / `tabs` / `adopt` / `release` / `screenshot` / `snapshot`（only_within_viewport/full_page/subtree+root）/ `info` / `pdf` / `mhtml` ✅
 
 > `tabs`/`adopt`/`release`/`userPage` 承载 ego 原生多标签与所有权；`switchPage` 支持 active/url 匹配并自动 adopt 未管理标签。
 

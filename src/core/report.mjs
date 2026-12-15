@@ -66,6 +66,7 @@ const STATUS_STYLE = {
   blocked: { color: '#6e40c9', bg: '#f3efff', label: '阻塞' },
   skipped: { color: '#57606a', bg: '#eef1f4', label: '跳过' },
   unverified: { color: '#8a4b00', bg: '#fff4e5', label: '未验证' },
+  verified: { color: '#0a7d32', bg: '#e8f6ed', label: '已验证' },
 };
 
 /**
@@ -89,11 +90,9 @@ export function summarizeSession(result) {
       }
     }
   }
-  const expectations = (result.expectations ?? []).map((e) => ({
-    text: typeof e === 'string' ? e : e.text,
-    status: e.status ?? 'unverified',
-    evidence: e.evidence ?? null,
-  }));
+  const expectations = (result.expectations ?? []).map((e) => (typeof e === 'string'
+    ? { text: e, status: 'unverified', evidence: null }
+    : { text: e.text, status: e.status ?? 'unverified', evidence: e.evidence ?? null }));
   const verified = expectations.filter((e) => e.status === 'verified').length;
   return {
     blocked,
@@ -102,6 +101,7 @@ export function summarizeSession(result) {
     coverage: {
       total: expectations.length,
       verified,
+      failed: expectations.filter((e) => e.status === 'failed').length,
       unverified: expectations.filter((e) => e.status === 'unverified').length,
       blocked: expectations.filter((e) => e.status === 'blocked').length,
     },
@@ -113,7 +113,7 @@ function renderSessionSummary(summary) {
   const parts = [];
   if (summary.coverage?.total > 0) {
     const c = summary.coverage;
-    parts.push(`<p class="meta">预期结果覆盖率：${c.verified}/${c.total} 已验证（未验证 ${c.unverified} / 阻塞 ${c.blocked}）</p>`);
+    parts.push(`<p class="meta">预期结果覆盖率：${c.verified}/${c.total} 已验证（失败 ${c.failed ?? 0} / 未验证 ${c.unverified} / 阻塞 ${c.blocked}）</p>`);
     parts.push('<ul class="meta">' + summary.expectations.map((e) => `<li>${badge(e.status)} ${escapeHtml(e.text)}</li>`).join('') + '</ul>');
   }
   if (summary.blocked?.length) {

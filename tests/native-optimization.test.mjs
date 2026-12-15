@@ -51,9 +51,37 @@ test('secret：脱敏回填为 {{secret:NAME}}', () => {
   assert.equal(redacted.b.c, '{{secret:DB_PASS}}');
 });
 
-test('secret：短值（<4）不脱敏，避免误伤', () => {
+test('secret：短值也必须脱敏（不得因长度被跳过）', () => {
   const redacted = redactSecrets({ a: 'abc' }, { S: 'abc' });
-  assert.equal(redacted.a, 'abc');
+  assert.equal(redacted.a, '{{secret:S}}');
+});
+
+test('secret：目录脱敏（证据文件/文本文件）', async () => {
+  const { redactDirectory } = await import('../src/core/secrets.mjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nl-secret-dir-'));
+  fs.mkdirSync(path.join(dir, 'sub'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'interactive-x.json'), JSON.stringify({ value: 'Sup3rSecret!' }), 'utf8');
+  fs.writeFileSync(path.join(dir, 'sub', 'console.txt'), 'pw=Sup3rSecret!', 'utf8');
+  fs.writeFileSync(path.join(dir, 'shot.png'), 'Sup3rSecret!', 'utf8'); // 二进制不处理
+  redactDirectory(dir, { PW: 'Sup3rSecret!' });
+  assert.equal(fs.readFileSync(path.join(dir, 'interactive-x.json'), 'utf8').includes('Sup3rSecret!'), false);
+  assert.equal(fs.readFileSync(path.join(dir, 'sub', 'console.txt'), 'utf8'), 'pw={{secret:PW}}');
+  assert.equal(fs.readFileSync(path.join(dir, 'shot.png'), 'utf8'), 'Sup3rSecret!');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('secret：保留证据断言 evidence（classifyError 不丢弃）', async () => {
+  const { classifyError } = await import('../src/ego/runtime/executor.mjs');
+  const err = Object.assign(new Error('断言失败 [businessMessage]'), {
+    code: 'ASSERTION_MISMATCH',
+    evidence: { network: '500 /api/x' },
+    expected: 'a',
+    actual: 'b',
+  });
+  const classified = classifyError(err);
+  assert.equal(classified.category, 'ASSERTION_MISMATCH');
+  assert.deepEqual(classified.evidence, { network: '500 /api/x' });
+  assert.equal(classified.expected, 'a');
 });
 
 test('buildExecutorInput：未解析的密钥报 UNRESOLVED_SECRET', () => {
@@ -133,9 +161,10 @@ function fakeRunner(behavior) {
       data: {
         spaceId: 7,
         spaceName: opts.spaceName,
-        page: 'p1',
+        page: outcome.page ?? 'p1',
         url: 'http://x/',
         title: 'T',
+        ...(outcome.pageAliases ? { pageAliases: outcome.pageAliases } : {}),
         steps: results,
         failed: Boolean(outcome.failed),
       },
@@ -246,5 +275,159 @@ test('报告：summarizeSession 聚合阻塞/缺陷/预期覆盖率', () => {
   assert.equal(summary.defects.length, 1);
   assert.equal(summary.defects[0].category, 'FRONTEND_MODULE_ERROR');
   assert.deepEqual(summary.blocked.map((b) => b.id), ['s2']);
-  assert.deepEqual(summary.coverage, { total: 2, verified: 1, unverified: 1, blocked: 0 });
+  assert.deepEqual(summary.coverage, { total: 2, verified: 1, failed: 0, unverified: 1, blocked: 0 });
+});
+
+/* ------------------------------ 定位 v2 ------------------------------ */
+
+test('定位：nameContains → 原生 name* 子串选择器（无需页面）', async () => {
+  const { resolveTarget } = await import('../src/ego/runtime/locator.mjs');
+  const r = await resolveTarget(null, { by: 'role', role: 'button', name: '新增', nameContains: true });
+  assert.equal(r.selector, 'loc=role:button[name*="新增"]');
+  const r2 = await resolveTarget(null, { by: 'role', role: 'button', name: '新增' });
+  assert.equal(r2.selector, 'loc=role:button[name="新增"]');
+});
+
+test('定位：css + nth 走 mark 通道（含 nth 标记）', async () => {
+  const { resolveTarget } = await import('../src/ego/runtime/locator.mjs');
+  const calls = [];
+  const fakePage = {
+    evaluate: async (_fn, arg) => {
+      calls.push(arg);
+      return { ok: true };
+    },
+  };
+  const r = await resolveTarget(fakePage, { by: 'css', selector: '.btn', nth: 1 });
+  assert.match(r.selector, /^loc=css:\[data-nltest="/);
+  assert.equal(calls[0].candidate.nth, 1);
+  assert.equal(calls[0].candidate.selector, '.btn');
+});
+
+test('定位：ref 可用于动作；断言 resolveCss 明确拒绝', async () => {
+  const { resolveTarget, resolveCss } = await import('../src/ego/runtime/locator.mjs');
+  const r = await resolveTarget(null, { ref: '@21' });
+  assert.equal(r.selector, '@21');
+  assert.equal(r.kind, 'ref');
+  await assert.rejects(
+    () => resolveCss(null, { ref: '@21' }),
+    (e) => e.code === 'LOCATOR_UNSUPPORTED' && /ref/.test(e.message),
+  );
+});
+
+test('定位：frame 字段限定作用域（展开为 frame 候选）', async () => {
+  const { resolveTarget } = await import('../src/ego/runtime/locator.mjs');
+  const seen = [];
+  const fakePage = {
+    evaluate: async (_fn, arg) => {
+      seen.push(arg.candidate);
+      return { ok: true, scope: 'frame-child' };
+    },
+  };
+  const r = await resolveTarget(fakePage, { by: 'css', selector: '.btn', frame: { name: 'main' } });
+  assert.equal(seen[0].by, 'frame');
+  assert.equal(seen[0].name, 'main');
+  assert.equal(seen[0].then.selector, '.btn');
+  assert.equal(r.kind, 'frame');
+});
+
+test('StepIR：assert 步骤也校验 expectation/dependsOn；target 新字段类型校验', () => {
+  const badExp = validateStep({
+    id: 's1', action: 'assert', target: { by: 'css', selector: 'td' },
+    assert: { kind: 'text', expected: 'x' }, expectation: {},
+  });
+  assert.equal(badExp.ok, false);
+  const badNth = validateStep({ id: 's2', action: 'click', target: { by: 'css', selector: '.x', nth: '1' } });
+  assert.equal(badNth.ok, false);
+  const badFrame = validateStep({ id: 's3', action: 'click', target: { by: 'css', selector: '.x', frame: 'main' } });
+  assert.equal(badFrame.ok, false);
+  const badRowKey = validateStep({
+    id: 's4', action: 'assert', target: { by: 'css', selector: 'table' },
+    assert: { kind: 'rowByKey', rowKey: null, expected: 'x' },
+  });
+  assert.equal(badRowKey.ok, false);
+  const badScope = validateStep({ id: 's5', action: 'snapshot', scope: 'viewport' });
+  assert.equal(badScope.ok, false);
+  const okScope = validateStep({ id: 's6', action: 'snapshot', scope: 'full_page' });
+  assert.equal(okScope.ok, true);
+});
+
+/* ------------------------------ activePage 状态机 ------------------------------ */
+
+test('会话：activePage 在 closePage 后清空（不残留陈旧别名）', async () => {
+  const root = tmpRoot();
+  const runner = fakeRunner(() => ({}));
+  const mgr = new SessionManager({ runner, runsRoot: root });
+  const s = mgr.create({});
+  await mgr.addSteps(s.id, [
+    { id: 'a', action: 'newPage', label: 'tmp' },
+    { id: 'b', action: 'closePage', label: 'tmp' },
+  ]);
+  assert.equal(mgr.view(mgr.get(s.id)).activePage, null);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('会话：activePage 采用执行器回报的当前页别名（switchPage url）', async () => {
+  const root = tmpRoot();
+  const runner = fakeRunner(() => ({
+    page: 'p2',
+    pageAliases: { bpm: 'p2' },
+  }));
+  const mgr = new SessionManager({ runner, runsRoot: root });
+  const s = mgr.create({});
+  await mgr.addSteps(s.id, [{ id: 'a', action: 'switchPage', url: 'bpm' }]);
+  assert.equal(mgr.view(mgr.get(s.id)).activePage, 'bpm');
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('会话：resume/takeover 失败时抛错且不伪装成功', async () => {
+  const root = tmpRoot();
+  const runner = async () => { throw Object.assign(new Error('TaskSpace 不存在'), { code: 'EGO_SPACE_NOT_FOUND' }); };
+  const mgr = new SessionManager({ runner, runsRoot: root });
+  const s = mgr.create({});
+  await assert.rejects(() => mgr.resume(s.id), /TaskSpace 不存在/);
+  const view = mgr.view(mgr.get(s.id));
+  assert.equal(view.status, 'error');
+  assert.equal(view.error.code, 'EGO_SPACE_NOT_FOUND');
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('会话：HTTP 创建会话（casePath）也能加载预期结果', async () => {
+  const root = tmpRoot();
+  fs.mkdirSync(path.join(root, '测试用例'), { recursive: true });
+  const caseFile = path.join(root, '测试用例', 'demo.md');
+  fs.writeFileSync(caseFile, `# 测试用例模板\n\n- 用例名称：demo\n- 被测地址：https://x.test/\n\n## 操作步骤\n\n1. 打开系统\n\n## 预期结果\n\n- 界面显示成功\n`, 'utf8');
+  const { createFrameworkServer } = await import('../src/server/http.mjs');
+  const { SessionManager } = await import('../src/server/sessions.mjs');
+  const runner = fakeRunner(() => ({}));
+  const sessions = new SessionManager({ runner, runsRoot: path.join(root, 'runs') });
+  const fw = createFrameworkServer({ workspaceRoot: root, runsRoot: path.join(root, 'runs'), runner, port: 0 });
+  await new Promise((resolve) => fw.server.listen(0, '127.0.0.1', resolve));
+  const port = fw.server.address().port;
+  const res = await fetch(`http://127.0.0.1:${port}/api/sessions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ casePath: '测试用例/demo.md' }),
+  });
+  const body = await res.json();
+  assert.equal(res.status, 201);
+  assert.equal(body.expectations.length, 1);
+  assert.equal(body.expectations[0].text, '界面显示成功');
+  await new Promise((resolve) => fw.server.close(resolve));
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('报告：verified 徽标样式存在，覆盖率含 failed', async () => {
+  const { renderHtmlReport, summarizeSession } = await import('../src/core/report.mjs');
+  const result = {
+    name: 't', status: 'passed', stats: { tests: 1, passed: 1, failed: 0, errored: 0, rows: 1, rowPassed: 1, rowFailed: 0, flaky: 0, durationMs: 1 },
+    finishedAt: 'now',
+    expectations: [{ text: 'e1', status: 'verified' }, { text: 'e2', status: 'failed' }],
+    results: [{ name: 't', status: 'passed', stats: { rows: 1, passed: 1, failed: 0, flaky: 0, durationMs: 1 }, rows: [{ rowIndex: null, status: 'passed', attempts: 1, steps: [] }] }],
+  };
+  const s = summarizeSession(result);
+  assert.deepEqual(s.coverage, { total: 2, verified: 1, failed: 1, unverified: 0, blocked: 0 });
+  result.sessionSummary = s;
+  const html = renderHtmlReport(result);
+  assert.ok(!/异常<\/span><\/li>/.test(html.split('预期结果覆盖率')[1] ?? ''), 'verified 不应显示为异常');
+  assert.ok(html.includes('已验证'));
 });

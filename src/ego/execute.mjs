@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { buildEntryScript, makeRunDir, runEgoScript, EgoSessionError } from './session.mjs';
 import { evaluateVisual, readBaseline, writeBaseline } from '../core/visual.mjs';
 import { resolveAttachments } from '../core/dataset.mjs';
-import { applySecrets, collectSecrets, collectSecretNames, redactSecrets } from '../core/secrets.mjs';
+import { applySecrets, collectSecrets, collectSecretNames, redactSecrets, redactDirectory, redactFile } from '../core/secrets.mjs';
 
 const FIXTURES_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'tests', 'fixtures');
 const SITE_BASE = process.env.NL_TEST_BASE ?? `http://127.0.0.1:${process.env.NL_TEST_PORT ?? 4183}`;
@@ -137,6 +137,7 @@ export function buildExecutorInput(inputSteps, options = {}) {
   if (applied.missing.length > 0) {
     const err = new Error(`存在未解析的密钥引用：${applied.missing.join(', ')}（检查 NL_EGO_SECRET_* 或密钥文件）`);
     err.code = 'UNRESOLVED_SECRET';
+    err.httpStatus = 422;
     throw err;
   }
   assertNoUnresolvedVariables(steps);
@@ -147,12 +148,16 @@ export function buildExecutorInput(inputSteps, options = {}) {
     finish: options.finish !== false,
     // 人工接管后收回控制权（ego 原生 takeOverTaskSpace）
     ...(options.takeover ? { takeover: true } : {}),
+    // 恢复既有 Space（按 ownership 选择 taskSpace/takeOverTaskSpace/claimTaskSpace，不新建）
+    ...(options.resume ? { resume: true } : {}),
     // finish 时保留的标签页（ego 原生 finish({keep})）
     ...(options.keepPages && options.keepPages.length > 0 ? { keepPages: options.keepPages } : {}),
     // 失败即停 / 失败继续：必须透传，否则执行器恒按 true 处理
     stopOnFailure: options.stopOnFailure !== false,
     // 页面别名（alias → ego label）：HTTP 会话跨批次恢复用
     ...(options.pageAliases && Object.keys(options.pageAliases).length > 0 ? { pageAliases: options.pageAliases } : {}),
+    // 跨批次依赖：历史步骤状态（id/status），供 dependsOn 判定
+    ...(Array.isArray(options.history) && options.history.length > 0 ? { history: options.history } : {}),
     // 已解析的密钥名（只传名字，不传值；用于报告侧说明"含凭据"）
     ...(collectSecretNames(withFiles).length > 0 ? { secretNames: collectSecretNames(withFiles) } : {}),
     options: {
@@ -170,6 +175,8 @@ export async function executeSteps(inputSteps, options = {}) {
   const input = buildExecutorInput(inputSteps, options);
   const steps = input.steps;
   const evidenceDir = input.options.evidenceDir ?? null;
+  const secrets = collectSecrets(options.secrets ?? {}, { file: options.secretsFile });
+  const hasSecrets = Object.keys(secrets).length > 0;
   const runDir = makeRunDir();
   const inputPath = path.join(runDir, 'input.json');
   const outputPath = path.join(runDir, 'result.json');
@@ -187,25 +194,62 @@ export async function executeSteps(inputSteps, options = {}) {
       result = null;
     }
 
+    // 证据文件在 ego 进程内落盘（早于 Node 侧脱敏）：先统一脱敏证据目录，再返回
+    if (hasSecrets && evidenceDir) redactDirectory(evidenceDir, secrets);
+
     if (!result) {
+      const stderr = hasSecrets ? redactSecrets(run.stderr, secrets) : run.stderr;
       throw new EgoSessionError(
         `ego 执行未产出结果文件（exit=${run.exitCode}）`,
-        { exitCode: run.exitCode, stderr: run.stderr.slice(-4000) },
+        { exitCode: run.exitCode, stderr: stderr.slice(-4000) },
       );
+    }
+
+    // 执行器顶层错误（taskSpace/adopt/参数等）：必须抛出，不能被上层当作成功
+    if (result.ok === false) {
+      const info = result.error ?? {};
+      const err = new EgoSessionError(
+        hasSecrets ? redactSecrets(String(info.message ?? 'ego 执行失败'), secrets) : String(info.message ?? 'ego 执行失败'),
+        { code: info.code ?? 'EGO_SCRIPT_ERROR', details: info },
+      );
+      err.code = info.code ?? 'EGO_SCRIPT_ERROR';
+      // 恢复/接管类错误给出明确 HTTP 语义（不伪装成 500 内部错误）
+      if (err.code === 'EGO_SPACE_NOT_FOUND') err.httpStatus = 409;
+      else if (err.code === 'CAPABILITY_UNAVAILABLE') err.httpStatus = 501;
+      throw err;
     }
 
     // 视觉断言：Node 侧比对
     finalizeVisualAssertions(steps, result.data?.steps);
     if (result.data) {
       result.data.failed = (result.data.steps ?? []).some((s) => s.status === 'failed');
-      // 产物脱敏：把已解析的密钥值回填为 {{secret:NAME}}（结果里可能含填过的密码/回显）
-      const secrets = collectSecrets(options.secrets ?? {}, { file: options.secretsFile });
-      if (Object.keys(secrets).length > 0) {
-        result.data = redactSecrets(result.data, secrets);
-      }
+    }
+    // 产物脱敏：把已解析的密钥值回填为 {{secret:NAME}}（结果里可能含填过的密码/回显）
+    if (hasSecrets) {
+      if (result.data) result.data = redactSecrets(result.data, secrets);
+      if (result.error) result.error = redactSecrets(result.error, secrets);
+    }
+    const stderr = hasSecrets ? redactSecrets(run.stderr, secrets) : run.stderr;
+
+    // --keep 的 runDir 里 input.json/result.json 含已解析明文：返回前脱敏
+    if (options.keepRunDir && hasSecrets) {
+      redactFile(inputPath, secrets);
+      redactFile(outputPath, secrets);
     }
 
-    return { ...result, exitCode: run.exitCode, stderr: run.stderr, runDir: options.keepRunDir ? runDir : null };
+    return { ...result, exitCode: run.exitCode, stderr, runDir: options.keepRunDir ? runDir : null };
+  } catch (error) {
+    if (hasSecrets) {
+      if (evidenceDir) redactDirectory(evidenceDir, secrets);
+      if (error && typeof error === 'object') {
+        if (typeof error.message === 'string') error.message = redactSecrets(error.message, secrets);
+        if (typeof error.stderr === 'string') error.stderr = redactSecrets(error.stderr, secrets);
+        if (error.details && typeof error.details.stderr === 'string') {
+          error.details.stderr = redactSecrets(error.details.stderr, secrets);
+        }
+      }
+    }
+    throw error;
   } finally {
     // 超时/取消/异常也必须清理临时目录（P2-1）
     if (!options.keepRunDir) fs.rmSync(runDir, { recursive: true, force: true });

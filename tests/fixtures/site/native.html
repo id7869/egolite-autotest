@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>原生能力验证</title>
+<style>
+  body { font-family: sans-serif; padding: 16px; }
+  table { border-collapse: collapse; margin: 8px 0; }
+  td, th { border: 1px solid #ccc; padding: 4px 8px; }
+</style>
+</head>
+<body>
+  <h1>原生能力验证</h1>
+
+  <div id="host"></div>
+
+  <table id="t">
+    <thead>
+      <tr><th>含税金额</th><th>金额</th><th>客户</th></tr>
+    </thead>
+    <tbody>
+      <tr rowid="1"><td>100</td><td>200</td><td>甲公司</td></tr>
+      <tr rowid="1"><td>100</td><td>200</td><td>甲公司</td></tr>
+      <tr rowid="2"><td>100</td><td>2000</td><td>乙公司</td></tr>
+    </tbody>
+  </table>
+
+  <div class="box">
+    <input id="secretInput" aria-label="秘密输入">
+    <div id="status">初始</div>
+    <a id="newPageLink" href="child.html" target="_blank">打开新页</a>
+  </div>
+
+  <script>
+    const host = document.getElementById('host');
+    const root = host.attachShadow({ mode: 'open' });
+    root.innerHTML = '<button id="shadowBtn" type="button">影子按钮</button><span id="shadowText">影子内容</span>';
+    root.getElementById('shadowBtn').addEventListener('click', () => {
+      root.getElementById('shadowText').textContent = '影子已点击';
+    });
+  </script>
+</body>
+</html>

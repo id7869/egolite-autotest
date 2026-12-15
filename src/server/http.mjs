@@ -307,7 +307,7 @@ async function promoteCase({ registry, params, body }) {
   // 固化到用例同目录：<case>.plan.json（可重放计划）
   const planPath = entry.absPath.replace(/\.md$/i, '.plan.json');
   const plan = {
-    version: 'nl-ego-plan/2',
+    version: 'nl-ego-plan/1',
     caseId: entry.id,
     casePath: entry.relPath,
     name: body?.name ?? path.basename(entry.absPath, '.md'),
@@ -324,13 +324,22 @@ async function createSession({ sessions, registry, body, workspaceRoot }) {
   // 支持 caseId（方案 §7.2）或 casePath
   let casePath = body?.casePath ?? null;
   let expectations = [];
+  let absPath = null;
   if (!casePath && body?.caseId) {
     const entry = registry.get(body.caseId);
     if (!entry) throw new SessionError('CASE_NOT_FOUND', `用例不存在：${body.caseId}`);
     casePath = entry.relPath;
+    absPath = entry.absPath;
+  } else if (casePath) {
+    absPath = path.isAbsolute(casePath) ? casePath : path.resolve(workspaceRoot, casePath);
+  }
+  // 无论 caseId 还是 casePath，都从用例解析预期结果（覆盖率追踪依赖）
+  if (absPath) {
     try {
-      const plan = buildPlan(entry.absPath, undefined, { workspaceRoot });
-      expectations = plan.expectations ?? [];
+      if (fs.existsSync(absPath)) {
+        const plan = buildPlan(absPath, undefined, { workspaceRoot });
+        expectations = plan.expectations ?? [];
+      }
     } catch {}
   }
   const created = sessions.create({
@@ -386,7 +395,7 @@ async function sessionTakeover({ sessions, params }) {
 }
 
 async function sessionKeepPages({ sessions, params, body }) {
-  return { body: sessions.setKeepPages(params[0], body?.pages ?? []) };
+  return { body: await sessions.setKeepPages(params[0], body?.pages ?? []) };
 }
 
 async function sessionPlan({ sessions, params, query }) {

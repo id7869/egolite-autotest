@@ -1,0 +1,134 @@
+#!/usr/bin/env node
+/**
+ * 原生能力回归（需要本机 ego lite）：
+ *   表格 DSL / shadow root 定位与断言 / 点击回执与效果 / 认证 fetch /
+ *   凭据注入与产物脱敏 / dependsOn blocked（含跨批次）。
+ *
+ * 运行：node scripts/native-regression.mjs
+ */
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { executeSteps } from '../src/ego/execute.mjs';
+import { resolveEgoBrowser } from '../src/ego/session.mjs';
+import { startFixtureSite } from './lib/fixture-site.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(HERE, '..');
+const SITE = path.join(ROOT, 'tests', 'fixtures', 'site');
+
+if (!resolveEgoBrowser()) {
+  console.log('… 跳过原生能力回归（未找到 ego-browser）');
+  process.exit(0);
+}
+
+const checks = [];
+function check(name, ok, detail = '') {
+  checks.push({ name, ok: Boolean(ok), detail });
+  console.log(`${ok ? '✔' : '✖'} ${name}${detail ? `：${detail}` : ''}`);
+}
+
+const site = await startFixtureSite({ root: SITE, port: 0 });
+const base = site.url;
+const evidenceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nl-native-evidence-'));
+const spaceName = `nl-native-reg-${Date.now()}`;
+const SAVE_AS = path.join(os.tmpdir(), `nl-native-fetch-${Date.now()}.csv`);
+const SECRET = "s3cr3t-value-123";
+let runResult = null;
+let batch2 = null;
+
+try {
+  const steps = [
+    { id: 'n1', action: 'goto', url: `${base}/native.html`, timeoutMs: 30000 },
+    { id: 'n1b', action: 'assert', assert: { kind: 'tabActive', expected: '原生能力验证' } },
+    // 表格 DSL：按表头精确列 + 行键；重复 rowid 去重；不含表头行
+    { id: 'n2', action: 'assert', target: { by: 'css', selector: '#t' }, assert: { kind: 'tableCell', column: '金额', rowKey: { 含税金额: '100', 客户: '甲公司' }, expected: '200' } },
+    { id: 'n3', action: 'assert', target: { by: 'css', selector: '#t' }, assert: { kind: 'tableCell', column: '金额', expected: '200' } },
+    { id: 'n4', action: 'assert', target: { by: 'css', selector: '#t' }, assert: { kind: 'rowByKey', rowKey: { 含税金额: '100', 客户: '乙公司' }, expected: '2000' } },
+    // shadow root：mark 能找到，断言 FIND_SOURCE 能读到
+    { id: 'n5', action: 'assert', target: { by: 'role', role: 'button', name: '影子按钮' }, assert: { kind: 'text', expected: '影子按钮' } },
+    { id: 'n6', action: 'click', target: { by: 'role', role: 'button', name: '影子按钮' } },
+    { id: 'n7', action: 'waitForTimeout', ms: 300 },
+    { id: 'n8', action: 'assert', target: { by: 'css', selector: '#shadowText' }, assert: { kind: 'text', expected: '影子已点击' } },
+    // 认证 fetch（同源静态 JSON/CSV）
+    { id: 'n9', action: 'fetch', url: `${base}/data/customers.csv`, expectStatus: 200 },
+    { id: 'n9b', action: 'fetch', url: `${base}/data/customers.csv`, saveAs: SAVE_AS, expectStatus: 200 },
+    // 凭据注入 + 脱敏
+    { id: 'n10', action: 'fill', target: { by: 'label', text: '秘密输入' }, value: '{{secret:PW}}' },
+    { id: 'n11', action: 'assert', target: { by: 'css', selector: '#status' }, assert: { kind: 'text', expected: '不存在的文本' }, soft: true },
+    { id: 'n11b', action: 'assert', assert: { kind: 'businessMessage', expected: '不存在的业务提示' }, soft: true },
+    // dependsOn 阻塞链
+    { id: 'n12', action: 'assert', target: { by: 'css', selector: '#status' }, assert: { kind: 'text', expected: '不存在' }, soft: true },
+    { id: 'n13', action: 'reload', dependsOn: ['n12'] },
+    { id: 'n14', action: 'reload', dependsOn: ['n13'] },
+    // tabs / popup / switchPage(url) / info / closePage
+    { id: 'n15', action: 'click', target: { by: 'css', selector: '#newPageLink' }, allowNoEffect: true },
+    { id: 'n16', action: 'waitForTimeout', ms: 1200 },
+    { id: 'n17', action: 'tabs' },
+    { id: 'n18', action: 'switchPage', label: 'popup', url: 'child.html' },
+    { id: 'n19', action: 'assert', assert: { kind: 'title', expected: '子页面' } },
+    { id: 'n20', action: 'info' },
+    { id: 'n21', action: 'closePage', label: 'popup' },
+  ];
+
+  runResult = await executeSteps(steps, {
+    spaceName,
+    finish: false,
+    stopOnFailure: false,
+    evidenceDir,
+    secrets: { PW: SECRET },
+  });
+
+  const byId = new Map((runResult.data?.steps ?? []).map((s) => [s.id, s]));
+  check('tableCell 精确表头列 + 行键', byId.get('n2')?.status === 'passed', byId.get('n2')?.error?.message ?? '');
+  check('tableCell 不含表头行（无 rowKey）', byId.get('n3')?.status === 'passed', byId.get('n3')?.error?.message ?? '');
+  check('rowByKey 多列行键', byId.get('n4')?.status === 'passed', byId.get('n4')?.error?.message ?? '');
+  check('shadow root 定位+文本断言', byId.get('n5')?.status === 'passed', byId.get('n5')?.error?.message ?? '');
+  check('shadow root 点击生效', byId.get('n6')?.status === 'passed' && byId.get('n8')?.status === 'passed', byId.get('n8')?.error?.message ?? '');
+  check('tabActive 回退页面标题', byId.get('n1b')?.status === 'passed', byId.get('n1b')?.error?.message ?? '');
+  check('fetch 同源认证', byId.get('n9')?.status === 'passed' && byId.get('n9')?.fetch?.status === 200, JSON.stringify(byId.get('n9')?.fetch ?? null).slice(0, 120));
+  check('fetch saveAs 保留状态码', byId.get('n9b')?.status === 'passed' && byId.get('n9b')?.fetch?.status === 200 && fs.existsSync(SAVE_AS), JSON.stringify(byId.get('n9b')?.fetch ?? null).slice(0, 160));
+  check('业务断言失败附带接口证据', Boolean(byId.get('n11b')?.error?.evidence?.network));
+  check('软失败按预期失败（用于取证）', byId.get('n11')?.status === 'soft-failed');
+  check('dependsOn 阻塞链（batch 内传递）', byId.get('n13')?.status === 'blocked' && byId.get('n14')?.status === 'blocked', `${byId.get('n13')?.status}/${byId.get('n14')?.status}`);
+
+  // 脱敏：结果与证据文件都不得出现明文
+  const resultJson = JSON.stringify(runResult.data ?? {});
+  check('结果脱敏（不含明文密钥）', !resultJson.includes(SECRET));
+  let leaked = false;
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (/\.(json|txt|ya?ml|html?)$/i.test(entry.name)) {
+        if (fs.readFileSync(full, 'utf8').includes(SECRET)) leaked = true;
+      }
+    }
+  };
+  walk(evidenceDir);
+  check('证据文件脱敏（interactive/console/network 等）', !leaked);
+
+  // 跨批次 dependsOn：新批次引用历史失败步骤 → blocked
+  batch2 = await executeSteps(
+    [
+      { id: 'c1', action: 'reload', dependsOn: ['n12'] },
+      { id: 'c2', action: 'reload', dependsOn: ['c1'] },
+    ],
+    { spaceName, finish: true, stopOnFailure: false, history: [{ id: 'n12', status: 'failed' }] },
+  );
+  const byId2 = new Map((batch2.data?.steps ?? []).map((s) => [s.id, s]));
+  check('dependsOn 跨批次阻塞', byId2.get('c1')?.status === 'blocked' && byId2.get('c2')?.status === 'blocked', `${byId2.get('c1')?.status}/${byId2.get('c2')?.status}`);
+  check('tabs/popup/switchPage(url)/info', byId.get('n17')?.status === 'passed' && Array.isArray(byId.get('n17')?.tabs) && byId.get('n17').tabs.length > 0 && byId.get('n18')?.status === 'passed' && byId.get('n19')?.status === 'passed' && byId.get('n20')?.info?.url?.includes('child.html'), JSON.stringify(byId.get('n17')?.tabs ?? null).slice(0, 160));
+} catch (error) {
+  check('原生能力回归执行', false, String(error?.message ?? error));
+} finally {
+  await site.close().catch(() => undefined);
+  fs.rmSync(evidenceDir, { recursive: true, force: true });
+  try { fs.rmSync(SAVE_AS, { force: true }); } catch {}
+}
+
+const failed = checks.filter((c) => !c.ok).length;
+console.log(`\n原生能力回归：${checks.length - failed}/${checks.length} 通过`);
+process.exitCode = failed === 0 ? 0 : 1;

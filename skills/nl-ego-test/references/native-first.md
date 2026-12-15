@@ -48,13 +48,13 @@ click/dblclick/hover/dragAndDrop 等原生动作会返回回执，框架记录�
 
 - `tabs` 返回 `label/active/openedBy/title/url/managed`；
 - `adopt` 接管未管理标签（用户新开、popup）；
-- `release` 把标签交还用户（不关闭）；
+- `release` 把用户/未知来源标签交还用户（不关闭）；agent 创建的标签请用 `closePage` 关闭；
 - 会话会记住 activePage，下一批自动切换，无需手工 `switchPage`。
 
 ## 4. 认证 fetch
 
 ```json
-{ "action":"fetch", "url":"/api/credit/list", "method":"GET", "expectStatus":200, "pattern":"credit" }
+{ "action":"fetch", "url":"/api/credit/list", "method":"GET", "expectStatus":200 }
 ```
 
 - 在页面内执行 `page.fetch`，同源 cookie/CORS/service worker 生效；
@@ -72,9 +72,10 @@ click/dblclick/hover/dragAndDrop 等原生动作会返回回执，框架记录�
 ```json
 { "action":"snapshot" }
 { "action":"snapshot", "scope":"full_page" }
+{ "action":"snapshot", "scope":"only_within_viewport" }
 { "action":"snapshot", "scope":"subtree", "root":"@12" }
 ```
 
-- 默认 viewport；折叠区内容可能被省略，用 `full_page`；
+- 默认视口快照；折叠区内容可能被省略，用 `full_page`（ego 不接受 `scope:"viewport"`，仅接受 `full_page|only_within_viewport|subtree`）；
 - iframe/大区块用 `subtree` + 父节点 ref；
 - 原始 CDP 会使 ref 失效，之后重新快照。

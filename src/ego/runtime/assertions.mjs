@@ -53,7 +53,7 @@ export async function runAssertion(page, step, deps = {}) {
     actual,
   });
   // 业务类断言失败：附带最近相关请求/响应摘要，作为可交付证据（只读，不改变断言语义）
-  if (kind === 'noBusinessError' || kind === 'businessMessage') {
+  if (kind === 'noBusinessError' || kind === 'businessMessage' || kind === 'businessErrorEvidence') {
     try {
       err.evidence = { network: await readBusinessEvidence(page, { maxEntries: 3 }, deps) };
     } catch {}
@@ -195,13 +195,22 @@ async function readTableRow(page, css, assertion) {
       const scope = el ? (el.closest("table") ?? el) : document;
       const tables = el && el.tagName === "TABLE" ? [el] : [...scope.querySelectorAll("table")];
       const table = tables[0] ?? scope;
-      const headers = [...table.querySelectorAll("thead th")].map((th) => norm(th.textContent));
+      let headerCells = [...table.querySelectorAll("thead th")];
+      if (headerCells.length === 0) {
+        const first = [...table.querySelectorAll("tr")].find((tr) => tr.querySelector("th"));
+        if (first) headerCells = [...first.querySelectorAll("th")];
+      }
+      const headers = headerCells.map((th) => norm(th.textContent));
       const colIndex = (name) => {
         if (typeof name === "number") return name;
-        const i = headers.findIndex((h) => h === name || h.includes(name));
-        return i;
+        const wanted = norm(name);
+        const exact = headers.findIndex((h) => h === wanted);
+        if (exact >= 0) return exact;
+        return headers.findIndex((h) => h.includes(wanted));
       };
-      const rows = [...table.querySelectorAll("tbody tr, tr")].filter((tr) => tr.cells && tr.cells.length > 0);
+      const bodyRows = [...table.querySelectorAll("tbody tr")];
+      const rows = (bodyRows.length > 0 ? bodyRows : [...table.querySelectorAll("tr")].filter((tr) => !tr.closest("thead") && !tr.querySelector("th")))
+        .filter((tr) => tr.cells && tr.cells.length > 0);
       const seen = new Set();
       const unique = [];
       for (const tr of rows) {
@@ -210,12 +219,15 @@ async function readTableRow(page, css, assertion) {
         unique.push(tr);
       }
       const key = a.rowKey ?? null;
+      const exact = a.exact !== false;
       const matches = (tr) => {
         if (!key) return true;
         const cells = [...tr.cells].map((td) => norm(td.textContent));
         return Object.entries(key).every(([k, v]) => {
           const idx = colIndex(k);
-          return idx >= 0 && cells[idx] !== undefined && cells[idx].includes(String(v));
+          if (idx < 0 || cells[idx] === undefined) return false;
+          const want = norm(v);
+          return exact ? cells[idx] === want : cells[idx].includes(want);
         });
       };
       const hit = unique.find(matches);
@@ -226,17 +238,23 @@ async function readTableRow(page, css, assertion) {
       const cell = hit.cells[idx];
       return cell ? norm(cell.textContent) : null;
     }`;
-  return withQuery(page, source, { raw: css, kind: assertion.kind, column: assertion.column, rowKey: assertion.rowKey ?? null });
+  return withQuery(page, source, { raw: css, kind: assertion.kind, column: assertion.column, rowKey: assertion.rowKey ?? null, exact: assertion.exact });
 }
 
-/** 当前活动标签标题（aria-selected=true 的 tab） */
+/**
+ * 当前活动标签标题：
+ * 1) 页面内活动 tab（role=tab[aria-selected=true] / .is-active）文本；
+ * 2) 若无页面内 tab，回退到当前浏览器标签标题 page.title()。
+ */
 async function readActiveTab(page) {
-  return page.evaluate(() => {
+  const text = await page.evaluate(() => {
     const tabs = [...document.querySelectorAll('[role="tab"]')];
     const active = tabs.find((t) => t.getAttribute('aria-selected') === 'true')
       ?? tabs.find((t) => /is-active/.test(t.className || ''));
     return active ? (active.innerText || active.textContent || '').replace(/\s+/g, ' ').trim() : null;
   });
+  if (text) return text;
+  return (await page.title()) ?? '';
 }
 
 /**

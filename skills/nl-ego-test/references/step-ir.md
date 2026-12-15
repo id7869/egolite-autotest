@@ -173,77 +173,77 @@
 
 ### 元素（element）
 
-| 断言 | 需要 target | expected 类型 | 额外字段 |
-|---|---|---|---|
-| `text` | 是 | string | — |
-| `exactText` | 是 | string | — |
-| `value` | 是 | string | — |
-| `attribute` | 是 | string | name |
-| `css` | 是 | string | property |
-| `class` | 是 | string | — |
-| `visible` | 是 | boolean | — |
-| `hidden` | 是 | boolean | — |
-| `attached` | 是 | boolean | — |
-| `detached` | 是 | boolean | — |
-| `enabled` | 是 | boolean | — |
-| `disabled` | 是 | boolean | — |
-| `checked` | 是 | boolean | — |
-| `editable` | 是 | boolean | — |
-| `focused` | 是 | boolean | — |
-| `inViewport` | 是 | boolean | — |
-| `count` | 是 | number | — |
+| 断言 | 需要 target | expected 类型 | 必填字段 | 额外字段 |
+|---|---|---|---|---|
+| `text` | 是 | string | — | — |
+| `exactText` | 是 | string | — | — |
+| `value` | 是 | string | — | — |
+| `attribute` | 是 | string | — | name |
+| `css` | 是 | string | — | property |
+| `class` | 是 | string | — | — |
+| `visible` | 是 | boolean | — | — |
+| `hidden` | 是 | boolean | — | — |
+| `attached` | 是 | boolean | — | — |
+| `detached` | 是 | boolean | — | — |
+| `enabled` | 是 | boolean | — | — |
+| `disabled` | 是 | boolean | — | — |
+| `checked` | 是 | boolean | — | — |
+| `editable` | 是 | boolean | — | — |
+| `focused` | 是 | boolean | — | — |
+| `inViewport` | 是 | boolean | — | — |
+| `count` | 是 | number | — | — |
 
 ### 页面（page）
 
-| 断言 | 需要 target | expected 类型 | 额外字段 |
-|---|---|---|---|
-| `url` | 否 | string | — |
-| `title` | 否 | string | — |
-| `tabActive` | 否 | string | — |
+| 断言 | 需要 target | expected 类型 | 必填字段 | 额外字段 |
+|---|---|---|---|---|
+| `url` | 否 | string | — | — |
+| `title` | 否 | string | — | — |
+| `tabActive` | 否 | string | — | — |
 
 ### 表格（table）
 
-| 断言 | 需要 target | expected 类型 | 额外字段 |
-|---|---|---|---|
-| `row` | 是 | string | — |
-| `rowCount` | 是 | number | — |
-| `tableCell` | 是 | string | column, rowKey, keyColumn, exact |
-| `rowByKey` | 是 | string | rowKey, exact |
+| 断言 | 需要 target | expected 类型 | 必填字段 | 额外字段 |
+|---|---|---|---|---|
+| `row` | 是 | string | — | — |
+| `rowCount` | 是 | number | — | — |
+| `tableCell` | 是 | string | column | rowKey, exact |
+| `rowByKey` | 是 | string | rowKey | exact |
 
 ### 网络（network）
 
-| 断言 | 需要 target | expected 类型 | 额外字段 |
-|---|---|---|---|
-| `requestMade` | 否 | string | withinMs |
-| `responseStatus` | 否 | number | pattern, withinMs |
-| `responseBody` | 否 | string | pattern, withinMs |
+| 断言 | 需要 target | expected 类型 | 必填字段 | 额外字段 |
+|---|---|---|---|---|
+| `requestMade` | 否 | string | — | withinMs |
+| `responseStatus` | 否 | number | — | pattern, withinMs |
+| `responseBody` | 否 | string | — | pattern, withinMs |
 
 ### 控制台（console）
 
-| 断言 | 需要 target | expected 类型 | 额外字段 |
-|---|---|---|---|
-| `noConsoleErrors` | 否 | boolean | since |
-| `consoleContains` | 否 | string | since |
+| 断言 | 需要 target | expected 类型 | 必填字段 | 额外字段 |
+|---|---|---|---|---|
+| `noConsoleErrors` | 否 | boolean | — | since |
+| `consoleContains` | 否 | string | — | since |
 
 ### 业务（business）
 
-| 断言 | 需要 target | expected 类型 | 额外字段 |
-|---|---|---|---|
-| `noBusinessError` | 否 | boolean | — |
-| `businessMessage` | 否 | string | — |
-| `businessErrorEvidence` | 否 | string | pattern, maxEntries |
+| 断言 | 需要 target | expected 类型 | 必填字段 | 额外字段 |
+|---|---|---|---|---|
+| `noBusinessError` | 否 | boolean | — | — |
+| `businessMessage` | 否 | string | — | — |
+| `businessErrorEvidence` | 否 | string | — | pattern, maxEntries |
 
 ### 视觉（visual）
 
-| 断言 | 需要 target | expected 类型 | 额外字段 |
-|---|---|---|---|
-| `visual` | 否 | object | name, maxDiffRatio, threshold, clip, fullPage, update |
+| 断言 | 需要 target | expected 类型 | 必填字段 | 额外字段 |
+|---|---|---|---|---|
+| `visual` | 否 | object | — | name, maxDiffRatio, threshold, clip, fullPage, update |
 
 ### 自定义（custom）
 
-| 断言 | 需要 target | expected 类型 | 额外字段 |
-|---|---|---|---|
-| `predicate` | 否 | boolean | expression, argument |
+| 断言 | 需要 target | expected 类型 | 必填字段 | 额外字段 |
+|---|---|---|---|---|
+| `predicate` | 否 | boolean | — | expression, argument |
 
 ## 定位族
 

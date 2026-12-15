@@ -67,10 +67,10 @@ for (const [name, meta] of Object.entries(ASSERTIONS)) (aByGroup[meta.group] ??=
 for (const [group, items] of Object.entries(aByGroup)) {
   lines.push(`### ${ASSERTION_GROUPS[group] ?? group}（${group}）`);
   lines.push('');
-  lines.push('| 断言 | 需要 target | expected 类型 | 额外字段 |');
-  lines.push('|---|---|---|---|');
+  lines.push('| 断言 | 需要 target | expected 类型 | 必填字段 | 额外字段 |');
+  lines.push('|---|---|---|---|---|');
   for (const item of items) {
-    lines.push(`| \`${item.name}\` | ${item.target ? '是' : '否'} | ${item.expected} | ${item.optional?.join(', ') || '—'} |`);
+    lines.push(`| \`${item.name}\` | ${item.target ? '是' : '否'} | ${item.expected} | ${item.required?.join(', ') || '—'} | ${item.optional?.join(', ') || '—'} |`);
   }
   lines.push('');
 }

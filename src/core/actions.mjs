@@ -81,7 +81,7 @@ export const ACTIONS = {
   tabs: { group: 'page', ego: 'task.tabs', requires: [] },
   /** 接管一个未管理/用户来源标签（按 label 或 active 匹配） */
   adopt: { group: 'page', ego: 'task.adopt', requires: [], optional: ['label', 'active'] },
-  /** 把 agent 创建的标签交还用户（不关闭） */
+  /** 把用户/未知来源标签交还用户（不关闭）；agent 创建的标签请用 closePage 关闭 */
   release: { group: 'page', ego: 'task.release', requires: ['label'] },
   screenshot: { group: 'page', ego: 'page.screenshot', requires: [], optional: ['path', 'fullPage', 'clip'] },
   snapshot: { group: 'page', ego: 'page.snapshot', requires: [], optional: ['scope', 'root'] },

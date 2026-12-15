@@ -246,7 +246,7 @@ created → running ⇄ waiting_human(agentDelegatedToUser)
 
 ### 4.7 快照策略（P1）
 
-- 默认 `interactive`（可见可操作节点）供 Agent 消费；`viewport`/`full_page`/`subtree(root:@ref)` 可选。
+- 默认按 ego 视口快照；`full_page` / `only_within_viewport` / `subtree(root:@ref)` 可选（ego 不接受 `viewport` 字面值）。
 - `readyTarget` 不在视口时自动 `full_page` 复核（"below the fold"提示）。
 - 记录文档 epoch；原始 CDP/导航后 ref 失效，自动重新快照。
 
@@ -275,7 +275,7 @@ created → running ⇄ waiting_human(agentDelegatedToUser)
 |---|---|
 | Target | `ref`、`nth`、`nameContains`、`hasText`、`frame` |
 | 动作 | `tabs`、`adopt`、`release`、`fetch`、`info`（共 5 个，80→85） |
-| 快照 | `scope: viewport\|full_page\|subtree` + `root` |
+| 快照 | `scope: full_page\|only_within_viewport\|subtree` + `root` |
 | 断言 | `tableCell`（表头列+行键）、`rowByKey`、`tabActive`、`businessErrorEvidence`（约 4 个，30→34） |
 | 结果字段 | `receipt`、`effectiveLocator`、`blocked`、`blockedBy`、`systemDefectId`、`evidence.timeline` |
 | 会话 API | `resume`、`takeover`、`keepPages`、`activePage` |

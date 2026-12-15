@@ -26,7 +26,7 @@ export class LocatorError extends Error {
  * @returns {Promise<{selector: string, css?: string, kind: string}>}
  */
 export async function resolveTarget(page, target, options = {}) {
-  const candidates = normalizeCandidates(target);
+  const candidates = normalizeCandidates(target).map(expandFrameCandidate);
   if (candidates.length === 0) throw new LocatorError('LOCATOR_EMPTY', '定位器为空');
   const failures = [];
   let ambiguous = null;
@@ -46,9 +46,21 @@ export async function resolveTarget(page, target, options = {}) {
   throw new LocatorError('LOCATOR_NOT_FOUND', `全部候选均未命中：${JSON.stringify(candidates)}`, { failures });
 }
 
+/** 目标可带 frame 字段限定 iframe 作用域：{ frame: {name|url|index|selector}, by: ... } */
+function expandFrameCandidate(candidate) {
+  if (candidate && candidate.frame && candidate.by !== 'frame') {
+    const { frame, ...inner } = candidate;
+    return { by: 'frame', ...(typeof frame === 'object' ? frame : {}), then: inner };
+  }
+  return candidate;
+}
+
 /** 解析为纯 CSS（断言/取值用）；role/xpath/href 等统一打标记 */
 export async function resolveCss(page, target, options = {}) {
   const resolved = await resolveTarget(page, target, options);
+  if (resolved.kind === 'ref' || String(resolved.selector ?? '').startsWith('@') || String(resolved.selector ?? '').startsWith('ref=')) {
+    throw new LocatorError('LOCATOR_UNSUPPORTED', 'ref 定位仅支持动作，断言请使用语义定位（role/label/text/css/testid）');
+  }
   if (resolved.css) return resolved.css;
   if (resolved.selector.startsWith('loc=css:')) return resolved.selector.slice('loc=css:'.length);
   if (resolved.selector.startsWith('loc=href:')) {
@@ -93,8 +105,14 @@ async function resolveCandidate(page, candidate, options = {}) {
       return { selector: value, kind: 'ref' };
     }
     case 'css':
+      if (typeof candidate.nth === 'number') {
+        return resolveByMark(page, { ...candidate, by: 'css' }, options);
+      }
       return { selector: `loc=css:${candidate.selector}`, css: candidate.selector, kind: 'css' };
     case 'href':
+      if (typeof candidate.nth === 'number') {
+        return resolveByMark(page, { ...candidate, by: 'href' }, options);
+      }
       return { selector: `loc=href:${candidate.href ?? candidate.value}`, kind: 'href' };
     case 'xpath':
       return { selector: `xpath=${candidate.selector}`, kind: 'xpath' };
@@ -229,7 +247,9 @@ async function resolveRole(page, candidate) {
   if (candidate.name === undefined) {
     return { selector: `loc=role:${candidate.role}`, kind: 'role' };
   }
-  const op = candidate.exact === false ? '*=' : '=';
+  // nameContains:true 或 exact:false → 名称子串匹配
+  const contains = candidate.nameContains === true || candidate.exact === false;
+  const op = contains ? '*=' : '=';
   const selector = `loc=role:${candidate.role}[name${op}"${cssEscapeString(candidate.name)}"]`;
   return { selector, kind: 'role' };
 }

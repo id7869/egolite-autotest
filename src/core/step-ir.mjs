@@ -37,6 +37,19 @@ export function validateStep(step) {
   if (step.soft !== undefined && typeof step.soft !== 'boolean') {
     push('STEP_INVALID', 'soft 必须是布尔值', 'soft');
   }
+  if (step.dependsOn !== undefined && (!Array.isArray(step.dependsOn) || step.dependsOn.some((d) => typeof d !== 'string' || d.length === 0))) {
+    push('ACTION_FIELD_INVALID', 'dependsOn 必须是步骤 id 字符串数组', 'dependsOn');
+  }
+  if (step.expectation !== undefined && typeof step.expectation !== 'string' && typeof step.expectation !== 'number') {
+    push('ACTION_FIELD_INVALID', 'expectation 必须是预期文本或索引', 'expectation');
+  }
+  if (step.target && !isValidTarget(step.target)) {
+    push('TARGET_INVALID', 'target 形状不合法（需要 by/ref，或 candidates 数组）', 'target');
+  }
+  if (step.target) validateTargetFields(step.target, push);
+  if (step.targetTo && !isValidTarget(step.targetTo)) {
+    push('TARGET_INVALID', 'targetTo 形状不合法', 'targetTo');
+  }
 
   const action = step.action;
   if (action === ASSERT_ACTION) {
@@ -69,7 +82,7 @@ export function validateStep(step) {
           push('ASSERT_FIELD_REQUIRED', 'rowByKey 断言需要 rowKey', 'assert.rowKey');
         }
         if ((kind === 'tableCell' || kind === 'rowByKey') && step.assert.rowKey !== undefined
-          && typeof step.assert.rowKey !== 'object') {
+          && (step.assert.rowKey === null || typeof step.assert.rowKey !== 'object' || Array.isArray(step.assert.rowKey))) {
           push('ASSERT_FIELD_INVALID', `${kind}.rowKey 必须是对象（列名→值）`, 'assert.rowKey');
         }
         if (kind === 'predicate' && !step.assert.expression) {
@@ -115,19 +128,37 @@ export function validateStep(step) {
   if (step.files !== undefined && (!Array.isArray(step.files) || step.files.length === 0)) {
     push('ACTION_FIELD_INVALID', 'files 必须是非空数组', 'files');
   }
-  if (step.dependsOn !== undefined && (!Array.isArray(step.dependsOn) || step.dependsOn.some((d) => typeof d !== 'string'))) {
-    push('ACTION_FIELD_INVALID', 'dependsOn 必须是步骤 id 字符串数组', 'dependsOn');
+  if (action === 'snapshot' && step.scope !== undefined && !['full_page', 'only_within_viewport', 'subtree'].includes(step.scope)) {
+    push('ACTION_FIELD_INVALID', `snapshot.scope 仅支持 full_page / only_within_viewport / subtree（实际 ${step.scope}）`, 'scope');
   }
-  if (step.expectation !== undefined && typeof step.expectation !== 'string' && typeof step.expectation !== 'number') {
-    push('ACTION_FIELD_INVALID', 'expectation 必须是预期文本或索引', 'expectation');
-  }
-  if (step.target && !isValidTarget(step.target)) {
-    push('TARGET_INVALID', 'target 形状不合法（需要 by，或 candidates 数组）', 'target');
-  }
-  if (step.targetTo && !isValidTarget(step.targetTo)) {
-    push('TARGET_INVALID', 'targetTo 形状不合法', 'targetTo');
+  if (action === 'snapshot' && step.scope === 'subtree' && !step.root) {
+    push('ACTION_FIELD_REQUIRED', 'snapshot.scope=subtree 需要 root（如 "@12"）', 'root');
   }
   return { ok: issues.length === 0, issues };
+}
+
+/** 校验 Target v2 新字段的类型（ref/nth/nameContains/hasText/frame） */
+function validateTargetFields(target, push, basePath = 'target') {
+  if (!target || typeof target !== 'object') return;
+  if (Array.isArray(target.candidates)) {
+    target.candidates.forEach((c, i) => validateTargetFields(c, push, `${basePath}.candidates[${i}]`));
+    return;
+  }
+  if (target.ref !== undefined && typeof target.ref !== 'string') {
+    push('TARGET_INVALID', `${basePath}.ref 必须是字符串`, `${basePath}.ref`);
+  }
+  if (target.nth !== undefined && (typeof target.nth !== 'number' || !Number.isInteger(target.nth))) {
+    push('TARGET_INVALID', `${basePath}.nth 必须是整数`, `${basePath}.nth`);
+  }
+  if (target.nameContains !== undefined && typeof target.nameContains !== 'boolean') {
+    push('TARGET_INVALID', `${basePath}.nameContains 必须是布尔值`, `${basePath}.nameContains`);
+  }
+  if (target.hasText !== undefined && typeof target.hasText !== 'string') {
+    push('TARGET_INVALID', `${basePath}.hasText 必须是字符串`, `${basePath}.hasText`);
+  }
+  if (target.frame !== undefined && (!target.frame || typeof target.frame !== 'object' || Array.isArray(target.frame))) {
+    push('TARGET_INVALID', `${basePath}.frame 必须是对象（name/url/index/selector）`, `${basePath}.frame`);
+  }
 }
 
 export function isValidTarget(target) {

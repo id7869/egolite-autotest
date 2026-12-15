@@ -107,10 +107,13 @@ export async function markBy(page, kind, candidate, options = {}) {
         case 'title':
           hits = findAll('[title]').filter((el) => matches(el.getAttribute('title'), value));
           break;
+        case 'css':
+          hits = findAll(String(c.selector ?? ''));
+          break;
         case 'label': {
           hits = findAll('[aria-label]').filter((el) => matches(el.getAttribute('aria-label'), value));
           if (hits.length === 0) {
-            const labels = docs.flatMap((doc) => [...doc.querySelectorAll('label')])
+            const labels = roots.flatMap((root) => [...root.querySelectorAll('label')])
               .filter((el) => matches(el.textContent, value));
             for (const label of labels) {
               const forId = label.getAttribute('for');
@@ -126,7 +129,7 @@ export async function markBy(page, kind, candidate, options = {}) {
           break;
         }
         case 'text': {
-          const leaves = findAll('body *').filter(
+          const leaves = roots.flatMap((root) => [...root.querySelectorAll('*')]).filter(
             (el) => el.children.length === 0 && ciMatches(el.textContent, value),
           );
           hits = leaves.map((el) => el.closest('button,a,[role="button"],label,li,td,th') ?? el);
@@ -146,10 +149,11 @@ export async function markBy(page, kind, candidate, options = {}) {
           hits = findAll(selector);
           if (c.name !== undefined) {
             const wanted = normalize(c.name);
+            const contains = c.nameContains === true || c.exact === false;
             hits = hits.filter((el) => {
               const label = el.getAttribute('aria-label') ?? el.innerText ?? el.value ?? el.textContent ?? '';
               const t = normalize(label);
-              return c.exact === false ? t.includes(wanted) : t === wanted;
+              return contains ? t.includes(wanted) : t === wanted;
             });
           }
           if (c.hasText !== undefined) {

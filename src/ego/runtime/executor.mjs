@@ -22,24 +22,67 @@ const DEFAULT_ACTION_TIMEOUT_MS = 5000;
 const DEFAULT_NAV_TIMEOUT_MS = 20000;
 const DEFAULT_ASSERT_TIMEOUT_MS = 5000;
 
+/**
+ * 按所有权恢复/接管 TaskSpace（ego 原生 ownership 语义）：
+ * - agent → taskSpace(id)
+ * - agentDelegatedToUser → takeOverTaskSpace(id)
+ * - user → claimTaskSpace(id)
+ * 要求 space 已存在；绝不新建 Space（ego 指南：不要用新 Space 恢复）。
+ */
+async function resolveExistingTaskSpace(spaceName) {
+  if (typeof listTaskSpaces !== 'function') {
+    throw Object.assign(new Error('当前 ego 版本不支持 listTaskSpaces，无法安全恢复会话'), { code: 'CAPABILITY_UNAVAILABLE' });
+  }
+  const spaces = await listTaskSpaces();
+  const entry = (spaces ?? []).find((s) => s.name === spaceName || String(s.id) === String(spaceName));
+  if (!entry) {
+    throw Object.assign(new Error(`TaskSpace 不存在：${spaceName}（不会新建 Space）`), { code: 'EGO_SPACE_NOT_FOUND' });
+  }
+  if (entry.ownership === 'agent') return taskSpace(entry.id);
+  if (entry.ownership === 'agentDelegatedToUser') {
+    if (typeof takeOverTaskSpace !== 'function') {
+      throw Object.assign(new Error('当前 ego 版本不支持 takeOverTaskSpace'), { code: 'CAPABILITY_UNAVAILABLE' });
+    }
+    return takeOverTaskSpace(entry.id);
+  }
+  if (entry.ownership === 'user') {
+    if (typeof claimTaskSpace !== 'function') {
+      throw Object.assign(new Error('当前 ego 版本不支持 claimTaskSpace'), { code: 'CAPABILITY_UNAVAILABLE' });
+    }
+    return claimTaskSpace(entry.id);
+  }
+  return taskSpace(entry.id);
+}
+
+/** 选择初始页面：接管/恢复时优先 userPage（未管理则 adopt），否则首个管理页 */
+async function selectInitialPage(task, preferUser) {
+  const managed = await task.pages();
+  if (preferUser && typeof task.userPage === 'function') {
+    let up = null;
+    try {
+      up = task.userPage();
+      if (up && typeof up.then === 'function') up = await up;
+    } catch {}
+    if (up) {
+      const same = managed.find((p) => p.label === up.label);
+      if (same) return same;
+      try {
+        return await task.adopt(up);
+      } catch {
+        return up;
+      }
+    }
+  }
+  return managed[0] ?? task.page('p1');
+}
+
 /** 主入口 */
 export async function run(input) {
   const spaceName = input.spaceName || `nl-ego-${Date.now()}`;
-  // 接管：人工 handoff 之后收回控制权（ego 原生 takeOverTaskSpace），否则普通按名重附着
-  let task;
-  if (input.takeover === true) {
-    const spaces = await listTaskSpaces().catch(() => []);
-    const entry = spaces.find((s) => s.name === spaceName || String(s.id) === String(spaceName));
-    if (entry && (entry.ownership === 'agentDelegatedToUser' || entry.ownership === 'user')) {
-      task = await takeOverTaskSpace(entry.id);
-    } else {
-      task = await taskSpace(spaceName);
-    }
-  } else {
-    task = await taskSpace(spaceName);
-  }
-  const pages = await task.pages();
-  let page = pages[0] ?? task.page('p1');
+  const resuming = input.resume === true || input.takeover === true;
+  // 恢复/接管：按 ownership 恢复已存在的 Space；普通批次按名附着（首启时创建新 Space）
+  const task = resuming ? await resolveExistingTaskSpace(spaceName) : await taskSpace(spaceName);
+  let page = await selectInitialPage(task, input.takeover === true);
 
   const ctx = {
     task,
@@ -92,21 +135,32 @@ export async function run(input) {
   const results = [];
   let failed = false;
 
+  // 跨批次依赖：会话历史步骤状态（id → status）参与 dependsOn 判定
+  const priorStatus = new Map((Array.isArray(input.history) ? input.history : []).map((h) => [h.id, h.status]));
+  const statusOf = (id) => {
+    const cur = results.find((r) => r.id === id);
+    if (cur) return cur.status;
+    return priorStatus.get(id);
+  };
+  const blockedRecord = (step, blockedBy) => ({
+    id: step.id,
+    action: step.action,
+    intent: step.intent ?? '',
+    status: 'blocked',
+    blockedBy,
+    escalation: [],
+    durationMs: 0,
+  });
+
   const softFailures = [];
-  for (const step of input.steps ?? []) {
-    // blocked：显式依赖（dependsOn: [id...]）的上游步骤失败 → 本步阻塞，不执行、不计失败
+  const steps = input.steps ?? [];
+  for (let stepIndex = 0; stepIndex < steps.length; stepIndex += 1) {
+    const step = steps[stepIndex];
+    // blocked：显式依赖（dependsOn: [id...]）的上游未通过（含 blocked / 未知 id）→ 本步阻塞，不执行、不计失败
     const deps = Array.isArray(step.dependsOn) ? step.dependsOn : [];
-    const blockedBy = deps.find((id) => results.some((r) => r.id === id && r.status !== 'passed' && r.status !== 'blocked'));
-    if (blockedBy) {
-      results.push({
-        id: step.id,
-        action: step.action,
-        intent: step.intent ?? '',
-        status: 'blocked',
-        blockedBy,
-        escalation: [],
-        durationMs: 0,
-      });
+    const blockedBy = deps.find((id) => statusOf(id) !== 'passed');
+    if (blockedBy !== undefined) {
+      results.push(blockedRecord(step, blockedBy));
       continue;
     }
 
@@ -152,11 +206,32 @@ export async function run(input) {
           softFailures.push(record.id);
         } else {
           record.evidence = await collectEvidence(ctx, step).catch(() => null);
+          if (record.error?.evidence) {
+            record.evidence = { ...(record.evidence ?? {}), business: record.error.evidence };
+          }
           failed = true;
         }
       }
       results.push(record);
-      if (record?.status === 'failed' && step.soft !== true && input.stopOnFailure !== false) break;
+      if (record?.status === 'failed' && step.soft !== true && input.stopOnFailure !== false) {
+        // 失败即停时，把后续依赖失败/阻塞链的步骤标为 blocked（而不是直接丢弃）
+        const bad = new Set(results.filter((r) => r.status === 'failed' || r.status === 'blocked').map((r) => r.id));
+        let changed = true;
+        while (changed) {
+          changed = false;
+          for (const rest of steps.slice(stepIndex + 1)) {
+            if (results.some((r) => r.id === rest.id)) continue;
+            const d = Array.isArray(rest.dependsOn) ? rest.dependsOn : [];
+            const hit = d.find((id) => bad.has(id));
+            if (hit !== undefined) {
+              results.push(blockedRecord(rest, hit));
+              bad.add(rest.id);
+              changed = true;
+            }
+          }
+        }
+        break;
+      }
       if (record?.status === 'passed' && step.evidence) {
         record.evidence = await collectEvidence(ctx, step).catch(() => null);
       }
@@ -192,8 +267,20 @@ export async function run(input) {
   try { await pump.stop(); } catch {}
 
   if (input.finish !== false) {
-    const keep = Array.isArray(input.keepPages) ? input.keepPages : [];
-    await task.finish({ keep }).catch(() => undefined);
+    // keepPages 可能是 alias（newPage 的 label），解析为 ego label
+    const requested = Array.isArray(input.keepPages) ? input.keepPages : [];
+    const keep = requested.map((x) => {
+      const alias = ctx.pageAliases.get(x);
+      if (typeof alias === 'string') return alias;
+      if (alias && typeof alias === 'object' && alias.label) return alias.label;
+      return x;
+    });
+    try {
+      await task.finish({ keep });
+    } catch (error) {
+      // 不吞掉关闭失败：写入 summary 供会话/报告记录
+      summary.finishError = { message: String(error?.message ?? error), keep };
+    }
   }
   return summary;
 }
@@ -393,11 +480,20 @@ async function executeStep(ctx, step, record) {
       return;
     }
     case 'adopt': {
-      // 接管未管理标签：优先 active，其次按 label 匹配；已管理标签直接切换
+      // 接管未管理标签：label 既可以是既有 ego label，也可以是 alias（未管理标签没有 label，
+      // 此时取 active/未管理标签 adopt 后把 alias 映射到它）
       const tabs = await ctx.task.tabs();
-      const target = step.label
-        ? tabs.find((t) => t.label === step.label)
-        : (step.active === false ? tabs.find((t) => !t.label) : (tabs.find((t) => t.active && !t.label) ?? tabs.find((t) => t.active) ?? tabs.find((t) => !t.label)));
+      let target = null;
+      if (step.label) {
+        const alias = ctx.pageAliases.get(step.label);
+        const aliasLabel = typeof alias === 'string' ? alias : alias?.label;
+        target = tabs.find((t) => t.label === step.label || (aliasLabel && t.label === aliasLabel)) ?? null;
+      }
+      if (!target) {
+        target = step.active === false
+          ? tabs.find((t) => !t.label)
+          : (tabs.find((t) => t.active && !t.label) ?? tabs.find((t) => t.active) ?? tabs.find((t) => !t.label));
+      }
       if (!target) throw new Error('没有可接管的标签页（tabs 为空或不匹配）');
       let adopted;
       if (target.label) {
@@ -773,14 +869,8 @@ async function executeStep(ctx, step, record) {
         ...(step.body !== undefined ? { body: step.body } : {}),
         ...(step.timeoutMs ? { timeout: step.timeoutMs } : {}),
       };
-      let response;
-      if (step.saveAs) {
-        // 二进制响应：直接落盘，避免转文本
-        await page.fetch(step.url, { ...options, saveAs: step.saveAs });
-        response = { ok: true, status: null, url: step.url, savedAs: step.saveAs };
-      } else {
-        response = await page.fetch(step.url, options);
-      }
+      // 二进制响应也可 saveAs；ego 仍返回 {ok,status,statusText,url,headers,savedPath}
+      const response = await page.fetch(step.url, step.saveAs ? { ...options, saveAs: step.saveAs } : options);
       const maxBodyBytes = step.maxBodyBytes ?? 20000;
       const body = typeof response?.body === 'string' ? response.body : '';
       const truncated = body.length > maxBodyBytes;
@@ -789,7 +879,8 @@ async function executeStep(ctx, step, record) {
         status: response?.status ?? null,
         statusText: response?.statusText ?? null,
         url: response?.url ?? step.url,
-        ...(step.saveAs ? { savedAs: step.saveAs } : {}),
+        ...(response?.headers ? { headers: response.headers } : {}),
+        ...(step.saveAs ? { savedAs: response?.savedPath ?? step.saveAs } : {}),
         body: truncated ? body.slice(0, maxBodyBytes) : body,
         truncated,
       };
@@ -1073,10 +1164,13 @@ function dialogIsOpen(ctx) {
 /** 点击前布设效果探针（DOM 变更 / URL / 目标状态 / 对话框 / 新页签） */
 async function beginEffectProbe(ctx, page, selector, windowMs) {
   const raw = String(selector ?? '').startsWith('loc=css:') ? String(selector).slice('loc=css:'.length) : String(selector ?? '');
+  // 非 CSS 选择器（@ref / loc=role / xpath 等）无法直接 querySelector：置空，仅用 DOM 变更/URL/回执判定
+  const cssLike = /^(@|ref=|xpath=|loc=(role|href):)/.test(String(selector ?? '')) ? '' : raw;
   const url = page.url();
   const ok = await page.evaluate((sel) => {
-    try { window.__nlProbe?.obs?.disconnect(); } catch {}
-    const el = sel ? document.querySelector(sel) : null;
+    try { window.__nlProbe?.obs?.forEach((o) => o.disconnect()); } catch {}
+    const findEl = (s) => { if (!s) return null; try { return document.querySelector(s); } catch (e) { return null; } };
+    const el = findEl(sel);
     window.__nlProbe = {
       count: 0,
       phase: 'baseline',
@@ -1094,10 +1188,37 @@ async function beginEffectProbe(ctx, page, selector, windowMs) {
         else if (!p.baseline.has(m.target)) p.count += 1;
       }
     });
-    obs.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
-    window.__nlProbe.obs = obs;
+    const targets = [document.documentElement];
+    // 同时观察 open shadow root，避免 shadow DOM 内的变更被漏判
+    const walkShadow = (root, depth) => {
+      if (!root || depth > 4) return;
+      let els;
+      try { els = [...root.querySelectorAll('*')]; } catch (e) { return; }
+      for (const node of els) {
+        if (node.shadowRoot) {
+          targets.push(node.shadowRoot);
+          walkShadow(node.shadowRoot, depth + 1);
+        }
+      }
+    };
+    walkShadow(document, 0);
+    const observers = [];
+    for (const t of targets) {
+      const o = new MutationObserver((ms) => {
+        const p = window.__nlProbe;
+        for (const m of ms) {
+          if (p.phase === 'baseline') p.baseline.add(m.target);
+          else if (!p.baseline.has(m.target)) p.count += 1;
+        }
+      });
+      try {
+        o.observe(t, { subtree: true, childList: true, attributes: true, characterData: true });
+        observers.push(o);
+      } catch (e) {}
+    }
+    window.__nlProbe.obs = observers;
     return true;
-  }, raw).catch(() => false);
+  }, cssLike).catch(() => false);
   if (!ok) return null;
   // 先观察 300ms，把页面自身定时器/动画变更的节点记入基线，点击后只认「新节点」的变更
   await page.waitForTimeout(300);
@@ -1106,7 +1227,7 @@ async function beginEffectProbe(ctx, page, selector, windowMs) {
   try { pagesBefore = (await ctx.task.pages()).length; } catch {}
   return {
     url,
-    selector: raw,
+    selector: cssLike,
     windowMs,
     startedAt: Date.now(),
     pagesBefore,
@@ -1133,7 +1254,8 @@ async function probeHasEffect(page, ctx, probe) {
     const state = await page.evaluate((sel) => {
       const p = window.__nlProbe;
       if (!p) return null;
-      const el = sel ? document.querySelector(sel) : null;
+      const findEl = (s) => { if (!s) return null; try { return document.querySelector(s); } catch (e) { return null; } };
+      const el = findEl(sel);
       return {
         count: p.count,
         url: location.href,
@@ -1843,10 +1965,16 @@ export function classifyError(error) {
   const message = String(error?.message ?? error);
   const code = error?.error_code || error?.code;
   const base = { name: error?.name, code, message };
+  // 保留断言附带的结构化证据（如业务断言的最近接口响应），不要被分类结果丢弃
+  const extra = {};
+  if (error?.evidence !== undefined) extra.evidence = error.evidence;
+  for (const key of ['expected', 'actual', 'kind']) {
+    if (error?.[key] !== undefined) extra[key] = error[key];
+  }
 
-  if (code === 'ASSERTION_MISMATCH' || error instanceof AssertionError) return { ...base, category: 'ASSERTION_MISMATCH', retryable: false };
-  if (code === 'LOCATOR_NOT_FOUND' || /matched 0 elements|全部候选均未命中/.test(message)) return { ...base, category: 'LOCATOR_NOT_FOUND', retryable: false };
-  if (code === 'LOCATOR_AMBIGUOUS' || /matched \d+ elements|多命中/.test(message)) return { ...base, category: 'LOCATOR_AMBIGUOUS', retryable: false };
+  if (code === 'ASSERTION_MISMATCH' || error instanceof AssertionError) return { ...base, ...extra, category: 'ASSERTION_MISMATCH', retryable: false };
+  if (code === 'LOCATOR_NOT_FOUND' || code === 'LOCATOR_NTH_OUT_OF_RANGE' || /matched 0 elements|全部候选均未命中/.test(message)) return { ...base, ...extra, category: 'LOCATOR_NOT_FOUND', retryable: false };
+  if (code === 'LOCATOR_AMBIGUOUS' || /matched \d+ elements|多命中/.test(message)) return { ...base, ...extra, category: 'LOCATOR_AMBIGUOUS', retryable: false };
   if (code === 'ACTION_NO_EFFECT') return { ...base, category: 'ACTION_NO_EFFECT', retryable: false };
   if (code === 'FETCH_STATUS_MISMATCH') return { ...base, category: 'FETCH_STATUS_MISMATCH', retryable: false };
   // ego 页面挂起 / evaluate 安全超时：与普通等待超时区分，提示可能需要重载

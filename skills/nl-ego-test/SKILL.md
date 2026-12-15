@@ -49,7 +49,7 @@ node src/cli.mjs serve --port 8788 --root <用例工作区> [--runs <产物目�
 
 **上下文与会话能力（v0.3）**：
 - **activePage 自动附着**：批次内 `newPage`/`adopt`/`switchPage` 会被记住，下一批自动 `switchPage`，无需每批手工切换。
-- **多标签/用户页**：`tabs`（列出 active/openedBy）、`adopt`（接管未管理标签）、`release`（交还用户）、`userPage`。
+- **多标签/用户页**：`tabs`（列出 active/openedBy）、`adopt`（接管未管理标签，label 可作 alias）、`release`（交还用户/未知来源标签；agent 创建的用 closePage）。接管恢复时优先 TaskSpace 的 `userPage()`。
 - **服务重启续跑**：`POST /api/sessions/{id}/resume` 重新附着原 Space；人工 handoff 后用 `POST /api/sessions/{id}/takeover`（ego `takeOverTaskSpace`）收回控制权。
 - **保留页面**：`POST /api/sessions/{id}/keep-pages { pages:["p2"] }`，或 `finish` 前设置。
 - **预期追踪**：断言步骤可带 `expectation`（预期文本/索引），报告输出「已验证/未验证/阻塞」覆盖率。

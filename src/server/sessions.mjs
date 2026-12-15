@@ -194,6 +194,7 @@ export class SessionManager {
       dir: session.dir,
       handoff: session.handoff,
       error: session.error,
+      ...(session.finishError ? { finishError: session.finishError } : {}),
       steps: session.steps.map((st) => (st.evidence
         ? { ...st, evidence: redactEvidenceFiles(st.evidence) }
         : st)),
@@ -234,13 +235,37 @@ export class SessionManager {
     return [{ id: '__auto_switch__', action: 'switchPage', label: target, auto: true }, ...steps];
   }
 
-  /** 从一批步骤中推导新的 activePage（newPage/adopt 的 alias，switchPage 的 label） */
-  #deriveActivePage(session, steps) {
-    let next = session.activePage;
+  /**
+   * 推导新的 activePage：
+   * - 自动 switchPage 失败 → 清空（避免陈旧别名卡死后续批次）
+   * - 优先使用执行器回报的当前页 label → 反查 alias
+   * - 否则按本批成功执行的 newPage/adopt/switchPage（label）推导，closePage/release 清除
+   */
+  #deriveActivePage(session, steps, batchResults, data) {
+    const firstResult = batchResults?.[0];
+    if (firstResult?.id === '__auto_switch__' && firstResult.status !== 'passed') return null;
+
+    const resultById = new Map((batchResults ?? []).map((r) => [r.id, r]));
+    let next = session.activePage ?? null;
     for (const step of steps) {
+      if (step.id === '__auto_switch__') continue;
+      const res = resultById.get(step.id);
+      if (res && (res.status === 'failed' || res.status === 'blocked')) continue;
       if (step.action === 'newPage' && step.label) next = step.label;
       else if (step.action === 'adopt' && step.label) next = step.label;
-      else if (step.action === 'switchPage' && step.label && step.id !== '__auto_switch__') next = step.label;
+      else if (step.action === 'switchPage' && step.label) next = step.label;
+      else if ((step.action === 'closePage' || step.action === 'release') && step.label) {
+        const alias = session.pageAliases?.[step.label];
+        if (step.label === next || (alias && alias === next)) next = null;
+      }
+    }
+
+    // 执行器回报的真实当前页（更权威；含 switchPage active/url、closePage 后的回退页）
+    const pageLabel = data?.page;
+    const aliases = data?.pageAliases ?? null;
+    if (pageLabel && aliases && Object.keys(aliases).length > 0) {
+      const alias = Object.entries(aliases).find(([, lbl]) => lbl === pageLabel)?.[0];
+      return alias ?? pageLabel;
     }
     return next;
   }
@@ -268,12 +293,18 @@ export class SessionManager {
     for (const step of steps) {
       if (step.action !== 'assert' || step.expectation === undefined) continue;
       const ref = step.expectation;
-      const idx = typeof ref === 'number'
-        ? ref
-        : session.expectations.findIndex((e) => {
-            const text = typeof e === 'string' ? e : e.text;
+      const textOf = (e) => (typeof e === 'string' ? e : e.text);
+      let idx = typeof ref === 'number' ? ref : -1;
+      if (idx < 0 && typeof ref !== 'number') {
+        // 先精确匹配，再子串匹配
+        idx = session.expectations.findIndex((e) => textOf(e) === String(ref));
+        if (idx < 0) {
+          idx = session.expectations.findIndex((e) => {
+            const text = textOf(e);
             return typeof text === 'string' && text.includes(String(ref));
           });
+        }
+      }
       if (idx < 0 || idx >= session.expectations.length) continue;
       const current = session.expectations[idx];
       const obj = typeof current === 'string' ? { text: current } : { ...current };
@@ -314,6 +345,7 @@ export class SessionManager {
         stepRetries: session.options.stepRetries,
         signal: session.abort.signal,
         pageAliases: session.pageAliases,
+        history: session.steps.map((s) => ({ id: s.id, status: s.status })),
         secrets: session.options.secrets,
         secretsFile: session.options.secretsFile,
       });
@@ -335,8 +367,8 @@ export class SessionManager {
     session.steps.push(...batchResults);
     session.spaceId = result?.data?.spaceId ?? session.spaceId;
     session.pageAliases = result?.data?.pageAliases ?? session.pageAliases;
-    // 推导活动页（newPage/adopt/switchPage 的 alias/label），供下一批自动附着
-    session.activePage = this.#deriveActivePage(session, steps);
+    // 推导活动页（结合本批执行结果与执行器回报的真实当前页），供下一批自动附着
+    session.activePage = this.#deriveActivePage(session, steps, batchResults, result?.data);
     if (result?.data?.page) session.page = result.data.page;
     // 会话级证据时间线：合并本批 console/network/dialog（限量，避免无限增长）
     this.#mergeTimeline(session, result?.data?.timeline);
@@ -431,9 +463,12 @@ export class SessionManager {
     // 已取消的会话不得被 finish 成 finished/通过
     if (session.status === 'cancelled') return this.view(session);
     try {
-      await this.runner([], { spaceName: session.spaceName, finish: true, keepPages: session.keepPages ?? [] });
-    } catch {
-      // 关闭失败不阻断收尾
+      const result = await this.runner([], { spaceName: session.spaceName, finish: true, keepPages: session.keepPages ?? [] });
+      if (result?.data?.finishError) session.finishError = result.data.finishError;
+      else delete session.finishError;
+    } catch (error) {
+      // 关闭失败不阻断收尾，但必须记录
+      session.finishError = { message: String(error?.message ?? error), keep: session.keepPages ?? [] };
     }
     session.status = 'finished';
     session.updatedAt = nowIso();
@@ -460,6 +495,7 @@ export class SessionManager {
       const result = await this.runner([], {
         spaceName: session.spaceName,
         finish: false,
+        resume: true,
         signal: session.abort.signal,
         pageAliases: session.pageAliases,
       });
@@ -470,9 +506,13 @@ export class SessionManager {
       session.title = result?.data?.title ?? session.title;
       session.status = 'created';
       session.recovered = false;
+      session.error = null;
     } catch (error) {
       session.status = 'error';
       session.error = { message: String(error?.message ?? error), code: error?.code ?? null };
+      session.updatedAt = nowIso();
+      this.persist(session);
+      throw error;
     }
     session.updatedAt = nowIso();
     this.persist(session);
@@ -507,22 +547,29 @@ export class SessionManager {
       session.title = result?.data?.title ?? session.title;
       session.handoff = null;
       session.status = 'created';
+      session.error = null;
     } catch (error) {
+      // 失败保留 handoff 状态与错误，不伪装成已接管
       session.status = 'error';
       session.error = { message: String(error?.message ?? error), code: error?.code ?? null };
+      session.updatedAt = nowIso();
+      this.persist(session);
+      throw error;
     }
     session.updatedAt = nowIso();
     this.persist(session);
     return this.view(session);
   }
 
-  /** 设置 finish 时保留的标签页 */
-  setKeepPages(id, pages = []) {
-    const session = this.get(id);
-    session.keepPages = Array.isArray(pages) ? pages : [];
-    session.updatedAt = nowIso();
-    this.persist(session);
-    return this.view(session);
+  /** 设置 finish 时保留的标签页（走会话锁，避免与执行批次交错） */
+  async setKeepPages(id, pages = []) {
+    return this.withLock(id, async () => {
+      const session = this.get(id);
+      session.keepPages = Array.isArray(pages) ? pages : [];
+      session.updatedAt = nowIso();
+      this.persist(session);
+      return this.view(session);
+    });
   }
 
   /** 逐步骤事件流 + HTML 报告 */
@@ -576,10 +623,9 @@ export class SessionManager {
       };
       if (overall !== 'passed') result.results[0].rows[0].status = overall;
       // 会话级汇总：预期覆盖率、阻塞步骤、系统缺陷台账
-      const expectations = (session.expectations ?? []).map((e) => ({
-        ...e,
-        status: e.status ?? 'unverified',
-      }));
+      const expectations = (session.expectations ?? []).map((e) => (typeof e === 'string'
+        ? { text: e, status: 'unverified' }
+        : { ...e, status: e.status ?? 'unverified' }));
       result.expectations = expectations;
       result.sessionSummary = summarizeSession(result);
       result.timeline = session.timeline ?? { consoleErrors: [], network: [], dialogs: [] };

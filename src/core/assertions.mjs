@@ -54,7 +54,8 @@ export const ASSERTIONS = {
     target: true,
     expected: 'string',
     compare: 'contains',
-    optional: ['column', 'rowKey', 'keyColumn', 'exact'],
+    required: ['column'],
+    optional: ['rowKey', 'exact'],
   },
   /** 按多列键定位行，断言整行文本包含 expected */
   rowByKey: {
@@ -62,7 +63,8 @@ export const ASSERTIONS = {
     target: true,
     expected: 'string',
     compare: 'contains',
-    optional: ['rowKey', 'exact'],
+    required: ['rowKey'],
+    optional: ['exact'],
   },
   /** 断言当前活动标签的标题包含 expected */
   tabActive: { group: 'page', target: false, expected: 'string', compare: 'contains' },

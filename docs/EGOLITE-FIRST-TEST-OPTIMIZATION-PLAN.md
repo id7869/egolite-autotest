@@ -190,7 +190,7 @@ L0 原生底座    TaskSpace/Page/Tabs/CDP/FileChooser/Fetch/Storage（ego lite�
 | Target | `ref`、`nth`、`nameContains`、`hasText`、`frame` |
 | 动作（80→85） | `tabs`、`adopt`、`release`、`fetch`、`info` |
 | 断言（30→34） | `tableCell`、`rowByKey`、`tabActive`、`businessErrorEvidence` |
-| 快照 | `scope: viewport\|full_page\|subtree` + `root` |
+| 快照 | `scope: full_page\|only_within_viewport\|subtree` + `root` |
 | 结果字段 | `receipt`、`effectiveLocator`、`blocked`、`blockedBy`、`systemDefectId`、`evidence.timeline` |
 | 会话 API | `resume`、`takeover`、`keepPages`、`activePage` |
 | Promote | 脱敏、前缀固化、plan 元数据（appVersion/effectiveLocators/defectIds） |
@@ -285,7 +285,7 @@ L0 原生底座    TaskSpace/Page/Tabs/CDP/FileChooser/Fetch/Storage（ego lite�
 
 #### P2-4 快照经济模式
 
-- **方案**：默认 interactive；`viewport/full_page/subtree(root)` 可选；readyTarget 不在视口自动 full_page；记录文档 epoch 与 ref 失效。
+- **方案**：`full_page/only_within_viewport/subtree(root)` 可选；readyTarget 不在视口自动 full_page；记录文档 epoch 与 ref 失效。（interactive 精简快照为后续项）
 - **改动点**：`src/core/actions.mjs`、`src/ego/runtime/executor.mjs`、`src/server/sessions.mjs`。
 - **验收**：同等信息量下快照体积/耗时下降 ≥50%。
 
