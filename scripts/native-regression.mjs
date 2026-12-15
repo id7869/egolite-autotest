@@ -85,6 +85,9 @@ try {
     // 效果探针：仅 fetch 副作用、无 DOM/URL 变化的点击不得被判生效（扩展注入也不算）
     { id: 'n25', action: 'click', target: { by: 'role', role: 'button', name: '只发请求' } },
     { id: 'n26', action: 'evaluate', expression: '() => ({ pings: window.__pings || 0 })' },
+    // R3 键盘兜底：role + keydown-only 控件应通过（探针必须用原始 target）
+    { id: 'n27', action: 'click', target: { by: 'role', role: 'button', name: '键盘触发' } },
+    { id: 'n28', action: 'evaluate', expression: '() => ({ out: document.getElementById("kbOut")?.textContent })' },
     // 下载：waitForDownload 自带 trigger（先 arm 再点击）
     { id: 'n23', action: 'waitForDownload', trigger: { by: 'css', selector: '#downloadLink' }, saveAs: DOWNLOAD_AS, timeoutMs: 15000 },
     { id: 'n24', action: 'evaluate', expression: '() => ({ pings: window.__pings || 0 })' },
@@ -144,6 +147,7 @@ try {
   const byId2 = new Map((batch2.data?.steps ?? []).map((s) => [s.id, s]));
   check('dependsOn 跨批次阻塞', byId2.get('c1')?.status === 'blocked' && byId2.get('c2')?.status === 'blocked', `${byId2.get('c1')?.status}/${byId2.get('c2')?.status}`);
   check('tabs/popup/switchPage(url)/info', byId.get('n17')?.status === 'passed' && Array.isArray(byId.get('n17')?.tabs) && byId.get('n17').tabs.length > 0 && byId.get('n18')?.status === 'passed' && byId.get('n19')?.status === 'passed' && byId.get('n20')?.info?.url?.includes('child.html'), JSON.stringify(byId.get('n17')?.tabs ?? null).slice(0, 160));
+  check('R3 键盘-only 控件可通过', byId.get('n27')?.status === 'passed' && byId.get('n28')?.result?.out === 'kb-fired' && (byId.get('n27')?.escalation ?? []).some((e) => e.round === 'R3' && e.result === 'ok'), JSON.stringify({ escalation: byId.get('n27')?.escalation, out: byId.get('n28')?.result?.out }));
   check('纯 fetch 点击不假绿（ACTION_NO_EFFECT）', byId.get('n25')?.status === 'failed' && byId.get('n25')?.error?.category === 'ACTION_NO_EFFECT' && byId.get('n26')?.result?.pings >= 1, JSON.stringify({ status: byId.get('n25')?.status, cat: byId.get('n25')?.error?.category, pings: byId.get('n26')?.result?.pings }));
   check('waitForDownload trigger 保存文件', byId.get('n23')?.status === 'passed' && fs.existsSync(DOWNLOAD_AS), JSON.stringify(byId.get('n23')?.download ?? byId.get('n23')?.error ?? null));
   check('switchPage label+url 登记 alias，closePage 真正关闭', byId.get('n21')?.status === 'passed' && Array.isArray(byId.get('n22')?.tabs) && !byId.get('n22').tabs.some((t) => String(t.url ?? '').includes('child.html')), JSON.stringify(byId.get('n22')?.tabs ?? null).slice(0, 160));

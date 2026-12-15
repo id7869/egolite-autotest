@@ -1192,7 +1192,7 @@ async function interact(ctx, step, record, action) {
     const r3 = await withProbe(resolved.selector, async () => {
       await page.focus(resolved.selector, { timeout });
       await page.keyboard.press('Enter');
-    }, resolved);
+    }, step.target);
     if (r3.ok) {
       record.escalation = attempts.concat({ round: 'R3', result: 'ok' });
       return;

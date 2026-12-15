@@ -64,7 +64,7 @@ egolite-autotest/
 │     └─ runtime/                       # 运行在 ego 内的执行器
 │        ├─ executor.mjs                # 动作分发 + 交互升级 + 取证
 │        ├─ locator.mjs                 # 12 定位族解析
-│        ├─ assertions.mjs              # 30 断言实现
+│        ├─ assertions.mjs              # 34 断言实现
 │        └─ eval.mjs                    # 表达式求值兼容层
 ├─ scripts/
 │  ├─ generic-regression.mjs            # 通用能力回归（不依赖业务系统）

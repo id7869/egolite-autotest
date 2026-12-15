@@ -41,6 +41,8 @@
     <a id="newPageLink" href="child.html" target="_blank">打开新页</a>
     <a id="downloadLink" href="data:text/plain,hello" download="report.txt">下载</a>
     <button id="onlyFetch" type="button" role="button">只发请求</button>
+    <button id="kbOnly" type="button" role="button">键盘触发</button>
+    <div id="kbOut">idle</div>
   </div>
 
   <script>
@@ -56,6 +58,11 @@
     document.getElementById('onlyFetch').addEventListener('click', () => {
       window.__pings += 1;
       fetch('/data/customers.csv?ping=' + window.__pings).catch(() => undefined);
+    });
+    window.__kbClicks = 0;
+    document.getElementById('kbOnly').addEventListener('click', () => { window.__kbClicks += 1; });
+    document.getElementById('kbOnly').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') document.getElementById('kbOut').textContent = 'kb-fired';
     });
   </script>
 </body>
