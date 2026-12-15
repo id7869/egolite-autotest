@@ -97,7 +97,7 @@ export const ACTIONS = {
   waitForURL: { group: 'wait', ego: 'page.waitForURL', requires: ['pattern'] },
   waitForResponse: { group: 'wait', ego: 'page.events() 轮询 Network', requires: ['pattern'] },
   waitForRequest: { group: 'wait', ego: 'page.events() 轮询 Network', requires: ['pattern'] },
-  waitForDownload: { group: 'wait', ego: 'page.waitForEvent("download")', requires: [], optional: ['saveAs'] },
+  waitForDownload: { group: 'wait', ego: 'page.waitForEvent("download")', requires: [], optional: ['saveAs', 'trigger'] },
   waitForPopup: { group: 'wait', ego: 'page.waitForEvent("popup")', requires: [] },
 
   // ---------------------------------------------------------------- 对话框

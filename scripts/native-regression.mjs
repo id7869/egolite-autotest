@@ -36,6 +36,7 @@ const base = site.url;
 const evidenceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nl-native-evidence-'));
 const spaceName = `nl-native-reg-${Date.now()}`;
 const SAVE_AS = path.join(os.tmpdir(), `nl-native-fetch-${Date.now()}.csv`);
+const DOWNLOAD_AS = path.join(os.tmpdir(), `nl-native-download-${Date.now()}.txt`);
 const SECRET = "s3cr3t-value-123";
 let runResult = null;
 let batch2 = null;
@@ -81,6 +82,12 @@ try {
     { id: 'n20', action: 'info' },
     { id: 'n21', action: 'closePage', label: 'popup' },
     { id: 'n22', action: 'tabs' },
+    // 效果探针：仅 fetch 副作用、无 DOM/URL 变化的点击不得被判生效（扩展注入也不算）
+    { id: 'n25', action: 'click', target: { by: 'role', role: 'button', name: '只发请求' } },
+    { id: 'n26', action: 'evaluate', expression: '() => ({ pings: window.__pings || 0 })' },
+    // 下载：waitForDownload 自带 trigger（先 arm 再点击）
+    { id: 'n23', action: 'waitForDownload', trigger: { by: 'css', selector: '#downloadLink' }, saveAs: DOWNLOAD_AS, timeoutMs: 15000 },
+    { id: 'n24', action: 'evaluate', expression: '() => ({ pings: window.__pings || 0 })' },
   ];
 
   runResult = await executeSteps(steps, {
@@ -137,18 +144,37 @@ try {
   const byId2 = new Map((batch2.data?.steps ?? []).map((s) => [s.id, s]));
   check('dependsOn 跨批次阻塞', byId2.get('c1')?.status === 'blocked' && byId2.get('c2')?.status === 'blocked', `${byId2.get('c1')?.status}/${byId2.get('c2')?.status}`);
   check('tabs/popup/switchPage(url)/info', byId.get('n17')?.status === 'passed' && Array.isArray(byId.get('n17')?.tabs) && byId.get('n17').tabs.length > 0 && byId.get('n18')?.status === 'passed' && byId.get('n19')?.status === 'passed' && byId.get('n20')?.info?.url?.includes('child.html'), JSON.stringify(byId.get('n17')?.tabs ?? null).slice(0, 160));
+  check('纯 fetch 点击不假绿（ACTION_NO_EFFECT）', byId.get('n25')?.status === 'failed' && byId.get('n25')?.error?.category === 'ACTION_NO_EFFECT' && byId.get('n26')?.result?.pings >= 1, JSON.stringify({ status: byId.get('n25')?.status, cat: byId.get('n25')?.error?.category, pings: byId.get('n26')?.result?.pings }));
+  check('waitForDownload trigger 保存文件', byId.get('n23')?.status === 'passed' && fs.existsSync(DOWNLOAD_AS), JSON.stringify(byId.get('n23')?.download ?? byId.get('n23')?.error ?? null));
   check('switchPage label+url 登记 alias，closePage 真正关闭', byId.get('n21')?.status === 'passed' && Array.isArray(byId.get('n22')?.tabs) && !byId.get('n22').tabs.some((t) => String(t.url ?? '').includes('child.html')), JSON.stringify(byId.get('n22')?.tabs ?? null).slice(0, 160));
   // iframe R1 坐标：R1 真实鼠标必须按顶层坐标点击，不能按子文档坐标误点顶层按钮
   const coords = await executeSteps(
     [
       { id: 'r1', action: 'goto', url: `${base}/coords.html` },
       { id: 'r2', action: 'click', target: { by: 'css', selector: '#innerBox' }, timeoutMs: 8000 },
-      { id: 'r3', action: 'evaluate', expression: '() => ({ danger: (window.__dangerClicks || []).length, result: document.getElementById("result")?.textContent })' },
+      { id: 'r3', action: 'evaluate', expression: '() => ({ danger: (window.__dangerClicks || []).length, result: document.getElementById("result")?.textContent, inner: (document.getElementById("frame")?.contentWindow?.__inner) || [] })' },
     ],
     { spaceName: `nl-native-coords-${Date.now()}`, finish: true, stopOnFailure: false, timeoutMs: 60000 },
   );
   const coordsSteps = new Map((coords.data?.steps ?? []).map((x) => [x.id, x]));
+  const innerClicks = coordsSteps.get('r3')?.result?.inner ?? [];
+  const innerHit = innerClicks.some((c) => Math.abs(c.x - 60) <= 4 && Math.abs(c.y - 32) <= 4);
   check('iframe 内 R1 不误点顶层元素', coordsSteps.get('r3')?.result?.danger === 0 && coordsSteps.get('r3')?.result?.result !== 'DANGER-CLICKED', JSON.stringify(coordsSteps.get('r3')?.result ?? null));
+  check('iframe 内 R1 确实点中目标（双边断言）', innerHit, JSON.stringify(innerClicks));
+
+  // iframe border：R1 坐标必须扣除 border（内容盒换算）
+  const borderRun = await executeSteps(
+    [
+      { id: 'b1', action: 'goto', url: `${base}/coords-border.html` },
+      { id: 'b2', action: 'click', target: { by: 'css', selector: '#innerBox' }, timeoutMs: 8000 },
+      { id: 'b3', action: 'evaluate', expression: '() => ({ danger: (window.__dangerClicks || []).length, inner: (document.getElementById("frame")?.contentWindow?.__inner) || [] })' },
+    ],
+    { spaceName: `nl-native-border-${Date.now()}`, finish: true, stopOnFailure: false, timeoutMs: 60000 },
+  );
+  const borderSteps = new Map((borderRun.data?.steps ?? []).map((x) => [x.id, x]));
+  const borderInner = borderSteps.get('b3')?.result?.inner ?? [];
+  const borderHit = borderInner.some((c) => Math.abs(c.x - 60) <= 5 && Math.abs(c.y - 32) <= 5);
+  check('iframe border 下 R1 仍点中目标', borderSteps.get('b3')?.result?.danger === 0 && borderHit, JSON.stringify(borderSteps.get('b3')?.result ?? null));
 
   // blocked-only（真实执行器）：整批依赖未知 id → blockedCount=1 且 failed=true
   const blockedRun = await executeSteps(
@@ -217,6 +243,7 @@ try {
   await site.close().catch(() => undefined);
   fs.rmSync(evidenceDir, { recursive: true, force: true });
   try { fs.rmSync(SAVE_AS, { force: true }); } catch {}
+  try { fs.rmSync(DOWNLOAD_AS, { force: true }); } catch {}
 }
 
 const failed = checks.filter((c) => !c.ok).length;

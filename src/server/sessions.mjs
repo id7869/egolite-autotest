@@ -85,6 +85,7 @@ export class SessionManager {
       runs: [],           // 每次批次的元信息
       timeline: { consoleErrors: [], network: [], dialogs: [] }, // 会话级证据时间线（跨批次合并）
       autoSwitchHistory: [], // activePage 自动切换失败历史（保留到收尾）
+      errorHistory: [],      // 被成功批次恢复的批次错误历史（保留到收尾）
       spaceId: null,
       page: null,
       pageAliases: {},
@@ -165,6 +166,7 @@ export class SessionManager {
         keepPages: stored.keepPages ?? [],
         timeline: stored.timeline ?? { consoleErrors: [], network: [], dialogs: [] },
         autoSwitchHistory: stored.autoSwitchHistory ?? [],
+        errorHistory: stored.errorHistory ?? [],
         cancelledRequested: false,
         abort: new AbortController(),
         error: stored.error ?? null,
@@ -199,6 +201,7 @@ export class SessionManager {
       ...(session.finishError ? { finishError: session.finishError } : {}),
       ...(session.autoSwitch ? { autoSwitch: session.autoSwitch } : {}),
       ...(session.autoSwitchHistory?.length ? { autoSwitchHistory: session.autoSwitchHistory } : {}),
+      ...(session.errorHistory?.length ? { errorHistory: session.errorHistory } : {}),
       steps: session.steps.map((st) => (st.evidence
         ? { ...st, evidence: redactEvidenceFiles(st.evidence) }
         : st)),
@@ -254,7 +257,8 @@ export class SessionManager {
     for (const step of steps) {
       if (step.id === '__auto_switch__') continue;
       const res = resultById.get(step.id);
-      if (res && (res.status === 'failed' || res.status === 'blocked')) continue;
+      // 未执行（stopOnFailure 截断）或未通过的步骤不得改变 activePage
+      if (!res || res.status !== 'passed') continue;
       if (step.action === 'newPage' && step.label) next = step.label;
       else if (step.action === 'adopt' && step.label) next = step.label;
       else if (step.action === 'switchPage' && step.label) next = step.label;
@@ -376,7 +380,8 @@ export class SessionManager {
         // 降级历史保留到收尾：后续成功批次不得抹掉“用户步骤曾跑在非预期页面”的证据
         session.autoSwitchHistory = [...(session.autoSwitchHistory ?? []), record].slice(-20);
       }
-    } else if (session.autoSwitch && session.autoSwitch.status === 'passed') {
+    } else {
+      // 无自动切换步骤：autoSwitch 只表示本批次（历史保留在 autoSwitchHistory）
       delete session.autoSwitch;
     }
     session.steps.push(...batchResults.filter((r) => r.id !== '__auto_switch__'));
@@ -412,7 +417,11 @@ export class SessionManager {
       session.status = 'created';
       session.error = null;
     } else {
-      // 成功批次清除历史批次错误（错误只反映最近批次/未恢复的终态）
+      // 成功批次清除历史批次错误（错误只反映最近批次/未恢复的终态）；
+      // 被恢复的错误保留到 errorHistory 并在报告中呈现
+      if (session.error) {
+        session.errorHistory = [...(session.errorHistory ?? []), { at: nowIso(), error: session.error }].slice(-20);
+      }
       session.error = null;
       session.status = finish ? 'finished' : 'created';
     }
@@ -500,6 +509,13 @@ export class SessionManager {
     } catch (error) {
       // 关闭失败不阻断收尾，但必须记录
       session.finishError = { message: String(error?.message ?? error), keep: session.keepPages ?? [] };
+    }
+    // 收尾期间被取消：取消是终态，不能覆盖成 finished/passed 报告
+    if (session.cancelledRequested) {
+      session.status = 'cancelled';
+      session.updatedAt = nowIso();
+      this.persist(session);
+      return this.view(session);
     }
     session.status = 'finished';
     session.updatedAt = nowIso();
@@ -612,9 +628,14 @@ export class SessionManager {
       fs.mkdirSync(session.dir, { recursive: true });
       const jsonl = session.steps.map((s) => JSON.stringify(s)).join('\n');
       fs.writeFileSync(path.join(session.dir, 'steps.jsonl'), jsonl, 'utf8');
-      // 报告：把会话包装成 buildReport 需要的结构（error/空会话/blocked 不得报 passed）
+      // 报告：把会话包装成 buildReport 需要的结构（error/空会话/blocked/软失败不得报 passed；
+      // strictSoft:false 时软失败仅记录，与 runner 语义一致）
       const blocked = session.steps.filter((s) => s.status === 'blocked').length;
-      const hasFailed = session.steps.some((s) => s.status === 'failed') || blocked > 0;
+      const softFailed = session.steps.filter((s) => s.status === 'soft-failed').length;
+      const strictSoft = session.options?.strictSoft !== false;
+      const hasFailed = session.steps.some((s) => s.status === 'failed')
+        || blocked > 0
+        || (strictSoft && softFailed > 0);
       const isError = session.status === 'error' || Boolean(session.error);
       const isEmpty = session.steps.length === 0;
       const overall = isError ? 'error' : hasFailed || isEmpty ? 'failed' : 'passed';
@@ -632,6 +653,7 @@ export class SessionManager {
           rowPassed: overall === 'passed' ? 1 : 0,
           rowFailed: overall === 'failed' ? 1 : 0,
           blocked,
+          softFailed,
           flaky: 0,
           durationMs: session.steps.reduce((sum, s) => sum + (s.durationMs ?? 0), 0),
         },
@@ -668,6 +690,7 @@ export class SessionManager {
         ...(session.finishError ? { finishError: session.finishError } : {}),
         ...(session.autoSwitch ? { autoSwitch: session.autoSwitch } : {}),
         ...(session.autoSwitchHistory?.length ? { autoSwitchHistory: session.autoSwitchHistory } : {}),
+        ...(session.errorHistory?.length ? { errorHistory: session.errorHistory } : {}),
       };
       result.timeline = session.timeline ?? { consoleErrors: [], network: [], dialogs: [] };
       const report = buildReport(result);
@@ -724,6 +747,7 @@ export class SessionManager {
         submittedSteps: session.submittedSteps,
         timeline: session.timeline ?? { consoleErrors: [], network: [], dialogs: [] },
         autoSwitchHistory: session.autoSwitchHistory ?? [],
+        errorHistory: session.errorHistory ?? [],
       };
       fs.writeFileSync(tmp, JSON.stringify(snapshot, null, 2), 'utf8');
       fs.renameSync(tmp, file);

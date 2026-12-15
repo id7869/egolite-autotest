@@ -18,7 +18,7 @@
  *   node api.mjs session-keep-pages <id> '[labels...]'
  *   node api.mjs session-artifacts <id>
  *   node api.mjs session-plan <id>
- *   node api.mjs promote <caseId> <plan.json>
+ *   node api.mjs promote <caseId> <plan.json> [sessionId]
  *   node api.mjs asset-refs <name> [semantics|datasets]
  *   node api.mjs workspace-scan
  *   node api.mjs workspace-apply [suitePath]
@@ -75,7 +75,7 @@ const handlers = {
   'session-keep-pages': () => call('POST', `/api/sessions/${encodeURIComponent(args[0])}/keep-pages`, { pages: JSON.parse(args[1] ?? '[]') }),
   'session-artifacts': () => call('GET', `/api/sessions/${encodeURIComponent(args[0])}/artifacts`),
   'session-plan': () => call('GET', `/api/sessions/${encodeURIComponent(args[0])}/plan`),
-  promote: () => call('POST', `/api/cases/${encodeURIComponent(args[0])}/promote`, { steps: readSteps(args[1]) }),
+  promote: () => call('POST', `/api/cases/${encodeURIComponent(args[0])}/promote`, { steps: readSteps(args[1]), ...(args[2] ? { sessionId: args[2] } : {}) }),
   'asset-refs': () => call('GET', `/api/assets/${encodeURIComponent(args[0])}/references?kind=${encodeURIComponent(args[1] ?? 'semantics')}`),
   'workspace-scan': () => call('POST', '/api/workspace/scan', {}),
   'workspace-apply': () => call('POST', '/api/workspace/apply', args[0] ? { suitePath: args[0] } : {}),

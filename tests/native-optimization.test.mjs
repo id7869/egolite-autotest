@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -91,7 +92,7 @@ test('buildExecutorInput：未解析的密钥报 UNRESOLVED_SECRET', () => {
   );
 });
 
-test('buildExecutorInput：密钥替换后再校验变量；不把密钥值写进 input', () => {
+test('buildExecutorInput：执行期临时含密钥值（产物落盘前必须脱敏）', () => {
   const input = buildExecutorInput(
     [{ id: 's1', action: 'fill', target: { by: 'label', text: '密码' }, value: '{{secret:PW}}' }],
     { secrets: { PW: 'topsecret' } },
@@ -480,17 +481,20 @@ test('会话：HTTP 创建会话（casePath）也能加载预期结果', async (
   const fw = createFrameworkServer({ workspaceRoot: root, runsRoot: path.join(root, 'runs'), runner, port: 0 });
   await new Promise((resolve) => fw.server.listen(0, '127.0.0.1', resolve));
   const port = fw.server.address().port;
-  const res = await fetch(`http://127.0.0.1:${port}/api/sessions`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ casePath: '测试用例/demo.md' }),
-  });
-  const body = await res.json();
-  assert.equal(res.status, 201);
-  assert.equal(body.expectations.length, 1);
-  assert.equal(body.expectations[0].text, '界面显示成功');
-  await new Promise((resolve) => fw.server.close(resolve));
-  fs.rmSync(root, { recursive: true, force: true });
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/api/sessions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ casePath: '测试用例/demo.md' }),
+    });
+    const body = await res.json();
+    assert.equal(res.status, 201);
+    assert.equal(body.expectations.length, 1);
+    assert.equal(body.expectations[0].text, '界面显示成功');
+  } finally {
+    await new Promise((resolve) => fw.server.close(resolve));
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('StepIR：validateSteps 校验依赖引用（同批/knownIds/自引用/未知）', () => {
@@ -540,6 +544,161 @@ test('会话：历史批次错误在成功批次后清除，报告不假阴性',
   const report = JSON.parse(fs.readFileSync(done.reportPath.replace(/report\.html$/, 'report.json'), 'utf8'));
   assert.equal(report.status, 'passed');
   fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('会话：soft-failed 默认判 failed，strictSoft:false 才放宽', async () => {
+  const root = tmpRoot();
+  const runner = async (steps, opts = {}) => ({
+    data: {
+      spaceId: 1, spaceName: opts.spaceName, page: 'p1', url: 'u', title: 't',
+      steps: (steps ?? []).map((x) => ({ id: x.id, action: x.action, status: 'soft-failed', durationMs: 1 })),
+      failed: false, softFailures: (steps ?? []).map((x) => x.id),
+    },
+  });
+  for (const [strictSoft, expectStatus, expectSoft] of [[undefined, 'failed', 1], [false, 'passed', 1]]) {
+    const dir = path.join(root, String(strictSoft));
+    const mgr = new SessionManager({ runner, runsRoot: dir });
+    const s = mgr.create({ options: strictSoft === false ? { strictSoft: false } : {} });
+    await mgr.addSteps(s.id, [{ id: 's1', action: 'assert', target: { by: 'css', selector: 'td' }, assert: { kind: 'text', expected: 'x' }, soft: true }]);
+    const done = await mgr.finishSession(s.id);
+    const report = JSON.parse(fs.readFileSync(done.reportPath.replace(/report\.html$/, 'report.json'), 'utf8'));
+    assert.equal(report.status, expectStatus);
+    assert.equal(report.stats.softFailed, expectSoft);
+  }
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('会话：finish 期间取消 → 终态保持 cancelled', async () => {
+  const root = tmpRoot();
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const runner = async (steps, opts = {}) => {
+    if (opts.finish) await gate;
+    return { data: { spaceId: 1, spaceName: opts.spaceName, page: 'p1', url: 'u', title: 't', steps: [], failed: false } };
+  };
+  const mgr = new SessionManager({ runner, runsRoot: root });
+  const s = mgr.create({});
+  await mgr.addSteps(s.id, [{ id: 'a', action: 'reload' }]);
+  const finishing = mgr.finishSession(s.id);
+  await new Promise((r) => setTimeout(r, 20));
+  await mgr.cancel(s.id);
+  release();
+  const result = await finishing;
+  assert.equal(result.status, 'cancelled');
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('HTTP：chunked 写请求缺少 JSON Content-Type 返回 415', async () => {
+  const root = tmpRoot();
+  const { createFrameworkServer } = await import('../src/server/http.mjs');
+  const fw = createFrameworkServer({ workspaceRoot: root, runsRoot: path.join(root, 'runs'), runner: fakeRunner(() => ({})), port: 0 });
+  await new Promise((resolve) => fw.server.listen(0, '127.0.0.1', resolve));
+  const port = fw.server.address().port;
+  try {
+    const res = await new Promise((resolve, reject) => {
+      const req = http.request({ host: '127.0.0.1', port, path: '/api/sessions', method: 'POST', headers: { 'transfer-encoding': 'chunked' } }, (r) => {
+        r.resume();
+        resolve(r.statusCode);
+      });
+      req.on('error', reject);
+      req.write('{}');
+      req.end();
+    });
+    assert.equal(res, 415);
+  } finally {
+    await new Promise((resolve) => fw.server.close(resolve));
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('HTTP：casePath 越界返回 403', async () => {
+  const root = tmpRoot();
+  const outside = path.join(os.tmpdir(), `nl-outside-${Date.now()}.md`);
+  fs.writeFileSync(outside, '# x\n', 'utf8');
+  const { createFrameworkServer } = await import('../src/server/http.mjs');
+  const fw = createFrameworkServer({ workspaceRoot: root, runsRoot: path.join(root, 'runs'), runner: fakeRunner(() => ({})), port: 0 });
+  await new Promise((resolve) => fw.server.listen(0, '127.0.0.1', resolve));
+  const port = fw.server.address().port;
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/api/sessions`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ casePath: outside }),
+    });
+    assert.equal(res.status, 403);
+  } finally {
+    await new Promise((resolve) => fw.server.close(resolve));
+    fs.rmSync(outside, { force: true });
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('会话：stopOnFailure 截断的 newPage 不得改写 activePage', async () => {
+  const root = tmpRoot();
+  let call = 0;
+  const runner = async (steps, opts = {}) => {
+    call += 1;
+    const results = call === 1
+      ? [{ id: 'f1', action: 'reload', status: 'failed', error: { category: 'TIMEOUT', message: 'x' }, durationMs: 0 }]
+      : (steps ?? []).map((x) => ({ id: x.id, action: x.action, status: 'passed', durationMs: 1 }));
+    return { data: { spaceId: 1, spaceName: opts.spaceName, page: 'p1', url: 'u', title: 't', steps: results, failed: call === 1 } };
+  };
+  const mgr = new SessionManager({ runner, runsRoot: root });
+  const s = mgr.create({});
+  await mgr.addSteps(s.id, [{ id: 'f1', action: 'reload' }, { id: 'np', action: 'newPage', label: 'ghostpage' }]);
+  assert.equal(mgr.view(mgr.get(s.id)).activePage, null);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('会话：被恢复的批次错误进入报告 errorHistory', async () => {
+  const root = tmpRoot();
+  let call = 0;
+  const runner = async (steps, opts = {}) => {
+    call += 1;
+    if (call === 1) throw new Error('模拟执行器崩溃');
+    return { data: { spaceId: 1, spaceName: opts.spaceName, page: 'p1', url: 'u', title: 't', steps: (steps ?? []).map((x) => ({ id: x.id, action: x.action, status: 'passed', durationMs: 1 })), failed: false } };
+  };
+  const mgr = new SessionManager({ runner, runsRoot: root });
+  const s = mgr.create({});
+  await assert.rejects(() => mgr.addSteps(s.id, [{ id: 'e1', action: 'reload' }]));
+  await mgr.addSteps(s.id, [{ id: 'e2', action: 'reload' }]);
+  const done = await mgr.finishSession(s.id);
+  const report = JSON.parse(fs.readFileSync(done.reportPath.replace(/report\.html$/, 'report.json'), 'utf8'));
+  assert.equal(report.status, 'passed');
+  assert.equal(report.sessionSummary.errorHistory.length, 1);
+  assert.match(report.sessionSummary.errorHistory[0].error.message, /模拟执行器崩溃/);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('HTTP：promote 无 secrets 给 warning；sessionId 复用会话 secrets 脱敏', async () => {
+  const root = tmpRoot();
+  fs.mkdirSync(path.join(root, '测试用例'), { recursive: true });
+  const caseFile = path.join(root, '测试用例', 'p.md');
+  fs.writeFileSync(caseFile, '# 测试用例模板\n\n- 用例名称：p\n- 被测地址：https://x/\n\n## 操作步骤\n\n1. 打开\n\n## 预期结果\n\n- ok\n', 'utf8');
+  const { createFrameworkServer } = await import('../src/server/http.mjs');
+  const runner = fakeRunner(() => ({}));
+  const fw = createFrameworkServer({ workspaceRoot: root, runsRoot: path.join(root, 'runs'), runner, port: 0 });
+  await new Promise((resolve) => fw.server.listen(0, '127.0.0.1', resolve));
+  const port = fw.server.address().port;
+  try {
+    const caseId = fw.registry.list()[0].id;
+    const steps = [{ id: 's1', action: 'fill', target: { by: 'label', text: '密码' }, value: 'PlainValue123' }];
+    const r1 = await fetch(`http://127.0.0.1:${port}/api/cases/${caseId}/promote`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ steps }),
+    }).then((r) => r.json());
+    assert.ok(r1.warning, '无 secrets 时应给出 warning');
+    // 使用服务端同一个 SessionManager（sessionId 才能复用内存 secrets）
+    const sess = fw.sessions.create({ options: { secrets: { PW: 'PlainValue123' } } });
+    const r2 = await fetch(`http://127.0.0.1:${port}/api/cases/${caseId}/promote`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ steps, sessionId: sess.id }),
+    }).then((r) => r.json());
+    assert.equal(r2.ok, true);
+    const plan = JSON.parse(fs.readFileSync(r2.planPath, 'utf8'));
+    assert.equal(JSON.stringify(plan).includes('PlainValue123'), false, 'sessionId 复用 secrets 后不应落明文');
+    assert.equal(JSON.stringify(plan).includes('{{secret:PW}}'), true);
+  } finally {
+    await new Promise((resolve) => fw.server.close(resolve));
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('报告：verified 徽标样式存在，覆盖率含 failed', async () => {

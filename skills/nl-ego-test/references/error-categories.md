@@ -20,6 +20,9 @@
 | `PAGE_UNRESPONSIVE` | `EGO_PAGE_UNRESPONSIVE` / `EGO_PAGE_EVALUATION_TIMED_OUT` | 页面挂起或 evaluate 安全超时 | 页面可能需 `reload`；evaluate 结果可能仍有迟到副作用（`mayHaveLateEffects`） |
 | `HUMAN_CONTROL` | `EGO_TASK_SPACE_USER_IN_CONTROL` | 控制权在用户 | 等用户完成，再 `takeOverTaskSpace` 恢复 |
 | `ENVIRONMENT` | ego/浏览器不可用 / 页面已关闭 | 执行环境问题 | 检查 ego 是否运行、窗口是否可见（截图需窗口） |
+| `BLOCKED` | `dependsOn` 上游未通过 | 依赖步骤未执行 | 先修复上游；不要用用例硬凑 |
+| `STEP_DEPENDENCY_UNKNOWN` | 校验期：依赖 id 不存在/不是前序 | StepIR 写错 | 修正 dependsOn（同批前序或已提交/历史步骤） |
+| `STEP_DEPENDENCY_INVALID` | 校验期：依赖自身 | StepIR 写错 | 去掉自依赖 |
 | `UNKNOWN` | 未命中规则 | 未知 | 读完整 message + evidence，必要时补规则 |
 
 ## 判读顺序

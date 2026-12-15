@@ -39,6 +39,8 @@
     <input id="secretInput" aria-label="秘密输入">
     <div id="status">初始</div>
     <a id="newPageLink" href="child.html" target="_blank">打开新页</a>
+    <a id="downloadLink" href="data:text/plain,hello" download="report.txt">下载</a>
+    <button id="onlyFetch" type="button" role="button">只发请求</button>
   </div>
 
   <script>
@@ -49,6 +51,11 @@
       '<label for="shadowInput">影子输入</label><input id="shadowInput">';
     root.getElementById('shadowBtn').addEventListener('click', () => {
       root.getElementById('shadowText').textContent = '影子已点击';
+    });
+    window.__pings = 0;
+    document.getElementById('onlyFetch').addEventListener('click', () => {
+      window.__pings += 1;
+      fetch('/data/customers.csv?ping=' + window.__pings).catch(() => undefined);
     });
   </script>
 </body>

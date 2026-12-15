@@ -86,7 +86,7 @@
 | `waitForURL` | pattern | — | `page.waitForURL` |
 | `waitForResponse` | pattern | — | `page.events() 轮询 Network` |
 | `waitForRequest` | pattern | — | `page.events() 轮询 Network` |
-| `waitForDownload` | — | saveAs | `page.waitForEvent("download")` |
+| `waitForDownload` | — | saveAs, trigger | `page.waitForEvent("download")` |
 | `waitForPopup` | — | — | `page.waitForEvent("popup")` |
 
 ### 对话框与弹窗（dialog）
@@ -157,6 +157,8 @@
 |---|---|
 | `soft: true` | 软断言：失败不中断后续步骤；默认仍让用例判失败，`strictSoft:false` 可仅记录 |
 | `blocked` | 依赖未通过的步骤判 blocked；blocked 恒判未通过，不受 `strictSoft:false` 放宽 |
+| `dependsOn: ["s1"]` | 依赖同批前序或会话历史步骤；未执行/未通过 → blocked（未知 id 在校验期报 `STEP_DEPENDENCY_UNKNOWN`） |
+| `expectation: 0|"文本"` | 断言步骤关联用例预期结果，用于报告覆盖率（仅 assert 步骤） |
 | `verify` | 交互效果判定与自动升级 R0→R3；不写时点击类动作使用默认效果探针（DOM/URL/网络/目标状态） |
 | `allowNoEffect: true` | 显式允许点击后无任何可观测效果（默认会判 `ACTION_NO_EFFECT`） |
 | `timeoutMs` / `ms` | 数字且非负；断言默认 5s、导航 20s |

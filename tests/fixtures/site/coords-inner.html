@@ -5,5 +5,11 @@
 </head>
 <body>
   <div id="innerBox">inner box</div>
+  <script>
+    window.__inner = [];
+    document.getElementById('innerBox').addEventListener('click', (e) => {
+      window.__inner.push({ x: e.clientX, y: e.clientY });
+    });
+  </script>
 </body>
 </html>

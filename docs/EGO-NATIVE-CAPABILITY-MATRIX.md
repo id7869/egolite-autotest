@@ -84,7 +84,7 @@
 | click/dblclick/hover/dragAndDrop/fill/select/press/focus | ✅ | — | 保留，补回执采集 | — |
 | `waitForFileChooser` + `chooser.setFiles`（`result.dialog`） | ✅ 基本使用 | `setInputFiles` 在重渲染后偶发不触发；未处理 result.dialog | 上传统一适配器：fileChooser 优先、重解析 input | P0 |
 | `setInputFiles` | ✅ | 同上 | 作为稳定 input 的快路径 | P0 |
-| `waitForEvent("download")` + `saveAs` | ✅ | — | 保留；补生命周期记录 | — |
+| `waitForEvent("download")` + `saveAs` | ✅（含 `trigger`：先 arm 再点击） | — | 保留 | — |
 | `waitForEvent("popup")` | ✅（+ pages/tabs/adopt 兜底） | `waitForPopup` 轮询 pages，看不到 unmanaged tab | 改用事件 + tabs/adopt | P0 |
 | acceptDialog/dismissDialog | ✅ | — | 保留 | — |
 | `page.evaluate` | ⚠️ 37% 步骤使用 | 可重放性差 | 定位/断言原生化后收敛 | P0 |
@@ -279,7 +279,7 @@ created → running ⇄ waiting_human(agentDelegatedToUser)
 | 断言 | `tableCell`（表头列+行键）、`rowByKey`、`tabActive`、`businessErrorEvidence`（约 4 个，30→34） |
 | 结果字段 | `receipt`、`effectiveLocator`、`blocked`、`blockedBy`（已实现）；`systemDefectId`、逐步 `evidence.timeline`（计划，当前为 `session.timeline`） |
 | 会话 API | `resume`、`takeover`、`keepPages`、`activePage` |
-| Promote | 脱敏（已实现；需调用方提供 secrets/sessionId，否则计划保留 {{secret:NAME}} 引用）；前缀固化、plan 元数据（计划） |
+| Promote | 脱敏（已实现；支持 secrets/secretsFile/sessionId 复用会话内存 secrets；未提供时对含值步骤返回 warning）；前缀固化、plan 元数据（计划） |
 
 ---
 
@@ -319,8 +319,8 @@ created → running ⇄ waiting_human(agentDelegatedToUser)
 | `newPage()` | ✅ |
 | `adopt()` | ✅ |
 | `release()` | ✅（agent 页守卫） |
-| `waitForControl()` | ✅ |
-| `handOff()` | ✅ |
+| `waitForControl()` | ✅（未实测：需真人接管） |
+| `handOff()` | ✅（未实测：需真人接管） |
 | `finish({keep})` | ✅ |
 | `cdp()` | ✅ |
 

@@ -115,7 +115,11 @@ function renderSessionSummary(summary) {
     parts.push(`<p class="err">收尾失败：${escapeHtml(summary.finishError.message ?? '')}（keep=${escapeHtml(JSON.stringify(summary.finishError.keep ?? []))}）</p>`);
   }
   if (summary.autoSwitch?.status && summary.autoSwitch.status !== 'passed') {
-    parts.push(`<p class="degraded">activePage 自动切换失败（已继续在当前页执行）：${escapeHtml(summary.autoSwitch.error?.message ?? summary.autoSwitch.status)}</p>`);
+    parts.push(`<p class="degraded">activePage 自动切换失败（${escapeHtml(summary.autoSwitch.at ?? '')}，已继续在当前页执行）：${escapeHtml(summary.autoSwitch.error?.message ?? summary.autoSwitch.status)}</p>`);
+  }
+  if (summary.errorHistory?.length) {
+    const items = summary.errorHistory.map((h) => `${escapeHtml(h.at ?? '')} ${escapeHtml(h.error?.code ?? '')} ${escapeHtml(h.error?.message ?? '')}`).join('<br>');
+    parts.push(`<details><summary>已恢复的批次错误（${summary.errorHistory.length} 次）</summary><p class="degraded">${items}</p></details>`);
   }
   if (summary.autoSwitchHistory?.length) {
     const items = summary.autoSwitchHistory.map((h) => `${escapeHtml(h.at ?? '')} ${escapeHtml(h.status ?? '')} ${escapeHtml(h.error?.message ?? '')}`).join('<br>');

@@ -491,7 +491,11 @@ async function executeStep(ctx, step, record) {
           }
         }
       }
-      if (!hit) throw new Error(`标签页不存在：${step.label ?? (step.active ? '(active)' : step.url ?? '')}`);
+      if (!hit) {
+    const err = new Error(`标签页不存在：${step.label ?? (step.active ? '(active)' : step.url ?? '')}`);
+    err.code = 'LOCATOR_NOT_FOUND';
+    throw err;
+  }
       // label 作为 alias 统一登记（无论命中已管理页还是 adopt 的页），供 release/closePage 使用
       if (step.label) ctx.pageAliases.set(step.label, hit);
       ctx.setPage(hit);
@@ -563,9 +567,11 @@ async function executeStep(ctx, step, record) {
     }
     case 'closePage': {
       const alias = step.label ? ctx.pageAliases.get(step.label) : null;
-      const target = alias ?? (step.label
-        ? (await ctx.task.pages()).find((p) => p.label === step.label)
-        : ctx.getPage());
+      // 跨批次 alias 的值是 ego label 字符串，必须反查 pages()
+      const aliasLabel = typeof alias === 'string' ? alias : alias?.label ?? null;
+      const pages = await ctx.task.pages();
+      const target = (aliasLabel ? pages.find((p) => p.label === aliasLabel) : null)
+        ?? (step.label ? pages.find((p) => p.label === step.label) : ctx.getPage());
       if (!target) {
         // 不存在/别名未登记的标签：明确失败，不能静默当成功
         const err = new Error(`关闭失败：标签页不存在（${step.label ?? '(当前页)'}）`);
@@ -573,6 +579,7 @@ async function executeStep(ctx, step, record) {
         throw err;
       }
       await target.close();
+      if (step.label) ctx.pageAliases.delete(step.label);
       const rest = await ctx.task.pages();
       if (rest.length > 0) ctx.setPage(rest[0]);
       return;
@@ -667,9 +674,16 @@ async function executeStep(ctx, step, record) {
       await waitForNetwork(page, step, ctx.pump);
       return;
     case 'waitForDownload': {
-      const download = await page.waitForEvent('download', { timeout: step.timeoutMs ?? 30000 });
+      const timeoutMs = step.timeoutMs ?? 30000;
+      // 必须先 arm 再触发（download 事件在点击瞬间发出）
+      const downloadPromise = page.waitForEvent('download', { timeout: timeoutMs });
+      if (step.trigger) {
+        const sel = await resolveTarget(page, step.trigger);
+        await page.click(sel.selector, { timeout: step.timeoutMs ?? DEFAULT_ACTION_TIMEOUT_MS });
+      }
+      const download = await downloadPromise;
       if (step.saveAs) await download.saveAs(step.saveAs);
-      record.download = { url: download.url(), filename: download.suggestedFilename() };
+      record.download = { url: download.url(), filename: download.suggestedFilename(), ...(step.saveAs ? { savedAs: step.saveAs } : {}) };
       return;
     }
     case 'waitForPopup': {
@@ -1182,7 +1196,7 @@ async function interact(ctx, step, record, action) {
   const err = new Error(
     zeroMatch
       ? `定位未命中（已尝试 ${attempts.length} 轮）：${action} ${JSON.stringify(step.target)}`
-      : `交互未生效（已尝试 ${attempts.length} 轮）：${action} ${JSON.stringify(step.target)}`,
+      : `交互未生效（已尝试 ${attempts.length} 轮）：${action} ${JSON.stringify(step.target)}；若该交互确实无 DOM/URL 可观测效果，可设 allowNoEffect:true 放宽`,
   );
   err.code = zeroMatch ? 'LOCATOR_NOT_FOUND' : 'ACTION_NO_EFFECT';
   err.attempts = attempts;
@@ -1291,12 +1305,28 @@ async function beginEffectProbe(ctx, page, selector, windowMs) {
       // 非 CSS 选择器无法定位目标：按“未知”处理，避免 connected:false 造成空判生效
       connected: sel ? Boolean(el) : true,
       selector: sel,
+      dom: Boolean(sel),
+    };
+    // 浏览器扩展/注入脚本会在交互后插入 crx-* 根节点；不能算作目标点击生效
+    const isExtNode = (n) => {
+      if (!n || n.nodeType !== 1) return false;
+      const id = String(n.id || '');
+      const cls = String(n.className || '');
+      return /^crx[-_]/i.test(id) || /extension/i.test(id) || /^crx[-_]/i.test(cls) || /extension/i.test(cls);
+    };
+    const relevant = (m) => {
+      if (isExtNode(m.target)) return false;
+      if (m.type === 'childList' && m.addedNodes && m.addedNodes.length > 0) {
+        return [...m.addedNodes].some((n) => !isExtNode(n));
+      }
+      return true;
     };
     const observers = [];
     const observeTarget = (t) => {
       const o = new MutationObserver((ms) => {
         const p = window.__nlProbe;
         for (const m of ms) {
+          if (!relevant(m)) continue;
           if (p.phase === 'baseline') p.baseline.add(m.target);
           else if (!p.baseline.has(m.target)) p.count += 1;
         }
@@ -1350,7 +1380,8 @@ async function probeHasEffect(page, ctx, probe) {
       if (!p) return null;
       const el = find(sel);
       return {
-        count: p.count,
+        count: p.dom ? p.count : 0,
+        dom: Boolean(p.dom),
         url: location.href,
         startUrl: p.url,
         outer: el ? el.outerHTML : null,
@@ -1370,7 +1401,8 @@ async function probeHasEffect(page, ctx, probe) {
       if (page.url() !== probe.url) return true;
       continue;
     }
-    if (state.count > 0 || state.url !== state.startUrl) return true;
+    if (state.dom && state.count > 0) return true;
+    if (state.url !== state.startUrl) return true;
     if (state.outer !== state.startOuter) return true;
     if (state.startChecked !== null && state.checked !== state.startChecked) return true;
     if (state.connected === false) return true;
@@ -1434,10 +1466,19 @@ async function centerOf(page, css) {
       try { frameEl = win.frameElement; } catch (e) { return null; } // 跨域无法换算
       if (!frameEl) return null;
       const fr = frameEl.getBoundingClientRect();
-      const scaleX = frameEl.clientWidth ? fr.width / frameEl.clientWidth : 1;
-      const scaleY = frameEl.clientHeight ? fr.height / frameEl.clientHeight : 1;
-      x = fr.x + x * scaleX;
-      y = fr.y + y * scaleY;
+      // getBoundingClientRect 是边框盒：先扣 border，再按内容盒缩放
+      let cs;
+      try { cs = win.getComputedStyle(frameEl); } catch (e) { return null; }
+      const bl = parseFloat(cs.borderLeftWidth) || 0;
+      const bt = parseFloat(cs.borderTopWidth) || 0;
+      const br = parseFloat(cs.borderRightWidth) || 0;
+      const bb = parseFloat(cs.borderBottomWidth) || 0;
+      const cw = frameEl.clientWidth || (fr.width - bl - br);
+      const ch = frameEl.clientHeight || (fr.height - bt - bb);
+      const scaleX = cw ? (fr.width - bl - br) / cw : 1;
+      const scaleY = ch ? (fr.height - bt - bb) / ch : 1;
+      x = fr.x + bl + x * scaleX;
+      y = fr.y + bt + y * scaleY;
       win = frameEl.ownerDocument?.defaultView;
     }
     if (win !== window) return null;
@@ -2079,7 +2120,7 @@ export function classifyError(error) {
   if (code === 'LOCATOR_AMBIGUOUS' || /matched \d+ elements|多命中/.test(message)) return { ...base, ...extra, category: 'LOCATOR_AMBIGUOUS', retryable: false };
   if (code === 'ACTION_NO_EFFECT') return { ...base, category: 'ACTION_NO_EFFECT', retryable: false };
   if (code === 'FETCH_STATUS_MISMATCH') return { ...base, category: 'FETCH_STATUS_MISMATCH', retryable: false };
-  if (code === 'RELEASE_NOT_ALLOWED') return { ...base, category: 'CAPABILITY_UNAVAILABLE', retryable: false };
+  if (code === 'RELEASE_NOT_ALLOWED') return { ...base, category: 'BUSINESS_RULE', retryable: false };
   // ego 页面挂起 / evaluate 安全超时：与普通等待超时区分，提示可能需要重载
   if (code === 'EGO_PAGE_UNRESPONSIVE' || /EGO_PAGE_UNRESPONSIVE/.test(message)) {
     return { ...base, category: 'PAGE_UNRESPONSIVE', retryable: false };

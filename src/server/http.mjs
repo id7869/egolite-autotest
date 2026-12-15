@@ -131,7 +131,8 @@ export function createFrameworkServer(options = {}) {
       }
       if (['POST', 'PUT', 'PATCH'].includes(req.method ?? '')) {
         const ct = String(req.headers['content-type'] ?? '');
-        const hasBody = Number(req.headers['content-length'] ?? 0) > 0;
+        const hasBody = Number(req.headers['content-length'] ?? 0) > 0
+          || String(req.headers['transfer-encoding'] ?? '').toLowerCase().includes('chunked');
         // 只有带 body 的写请求才强制 JSON（finish/cancel 等空 body 端点无需 Content-Type）
         if (hasBody && !ct.toLowerCase().includes('application/json')) {
           throw Object.assign(new Error('写操作必须使用 application/json'), { code: 'UNSUPPORTED_MEDIA_TYPE', httpStatus: 415 });
@@ -293,7 +294,14 @@ async function getCase({ registry, params, query, workspaceRoot }) {
   return { body: { id: entry.id, relPath: entry.relPath, ...plan } };
 }
 
-async function promoteCase({ registry, params, body }) {
+/** 是否含会携带值的输入步骤（用于提示调用方确认凭据已脱敏） */
+function hasValueSteps(steps) {
+  return (Array.isArray(steps) ? steps : []).some((s) => s && typeof s === 'object'
+    && ['fill', 'type', 'keyboardType', 'insertText', 'paste'].includes(s.action)
+    && typeof s.value === 'string' && s.value.length > 0);
+}
+
+async function promoteCase({ registry, params, body, sessions }) {
   const entry = registry.get(params[0]);
   if (!entry) throw new SessionError('CASE_NOT_FOUND', `用例不存在：${params[0]}`);
   const steps = body?.steps;
@@ -301,11 +309,16 @@ async function promoteCase({ registry, params, body }) {
   if (!check.ok) {
     return { status: 422, body: { error: { code: 'STEPS_INVALID', message: 'StepIR 校验失败' }, issues: check.issues } };
   }
-  // 固化前脱敏：把已解析的凭据值回填为 {{secret:NAME}}（若有提供 secrets）。
-  // 未提供 secrets 时拒绝已知含明文凭据的计划：调用方应提交 {{secret:NAME}} 引用或 secrets 映射。
-  const secrets = collectSecrets(body?.secrets ?? {}, { file: body?.secretsFile });
+  // 固化前脱敏：secrets 来源优先级 body.secrets > sessionId 会话内存 secrets > secretsFile。
+  let sessionSecrets = {};
+  if (body?.sessionId) {
+    const session = sessions.get(body.sessionId);
+    sessionSecrets = session?.options?.secrets ?? {};
+  }
+  const secrets = collectSecrets({ ...sessionSecrets, ...(body?.secrets ?? {}) }, { file: body?.secretsFile });
   const safeSteps = Object.keys(secrets).length > 0 ? redactSecrets(steps, secrets) : steps;
   const unresolvedSecrets = collectSecretNames(safeSteps);
+  const plaintextRisk = Object.keys(secrets).length === 0 && hasValueSteps(safeSteps);
   // 固化到用例同目录：<case>.plan.json（可重放计划）
   const planPath = entry.absPath.replace(/\.md$/i, '.plan.json');
   const plan = {
@@ -325,6 +338,7 @@ async function promoteCase({ registry, params, body }) {
       planPath,
       caseId: entry.id,
       ...(unresolvedSecrets.length > 0 ? { secretRefs: unresolvedSecrets, note: '计划保留 {{secret:NAME}} 引用；重放时需提供 NL_EGO_SECRET_*' } : {}),
+      ...(plaintextRisk ? { warning: '未提供 secrets/sessionId：若步骤含已解析凭据，计划文件可能落明文' } : {}),
     },
   };
 }
@@ -341,6 +355,13 @@ async function createSession({ sessions, registry, body, workspaceRoot }) {
     absPath = entry.absPath;
   } else if (casePath) {
     absPath = path.isAbsolute(casePath) ? casePath : path.resolve(workspaceRoot, casePath);
+    // 边界：默认只允许工作区内的用例文件（防止读取任意本机 .md）
+    const rel = path.relative(workspaceRoot, absPath);
+    if (rel.startsWith('..') || path.isAbsolute(rel)) {
+      if (body?.allowExternalCasePath !== true) {
+        throw Object.assign(new Error(`casePath 超出工作区：${casePath}`), { code: 'CASE_OUTSIDE_WORKSPACE', httpStatus: 403 });
+      }
+    }
   }
   // 无论 caseId 还是 casePath，都从用例解析预期结果（覆盖率追踪依赖）
   if (absPath) {
@@ -376,9 +397,9 @@ async function sessionSnapshot({ sessions, params }) {
 
 async function sessionSteps({ sessions, params, body }) {
   const steps = body?.steps;
-  // 依赖引用：同批 + 会话历史（跨批次）id 都算已知
+  // 依赖引用：同批 + 会话已提交步骤（含因 stopOnFailure 未执行的）都算已知
   const session = sessions.get(params[0]);
-  const knownIds = (session.steps ?? []).map((s) => s.id);
+  const knownIds = [...new Set([...(session.steps ?? []).map((s) => s.id), ...(session.submittedSteps ?? []).map((s) => s.id)])];
   const check = validateSteps(steps, { knownIds });
   if (!check.ok) {
     return { status: 422, body: { error: { code: 'STEPS_INVALID', message: 'StepIR 校验失败' }, issues: check.issues } };
