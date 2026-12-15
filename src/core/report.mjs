@@ -117,6 +117,10 @@ function renderSessionSummary(summary) {
   if (summary.autoSwitch?.status && summary.autoSwitch.status !== 'passed') {
     parts.push(`<p class="degraded">activePage 自动切换失败（已继续在当前页执行）：${escapeHtml(summary.autoSwitch.error?.message ?? summary.autoSwitch.status)}</p>`);
   }
+  if (summary.autoSwitchHistory?.length) {
+    const items = summary.autoSwitchHistory.map((h) => `${escapeHtml(h.at ?? '')} ${escapeHtml(h.status ?? '')} ${escapeHtml(h.error?.message ?? '')}`).join('<br>');
+    parts.push(`<details><summary>activePage 自动切换失败历史（${summary.autoSwitchHistory.length} 次）</summary><p class="degraded">${items}</p></details>`);
+  }
   if (summary.coverage?.total > 0) {
     const c = summary.coverage;
     parts.push(`<p class="meta">预期结果覆盖率：${c.verified}/${c.total} 已验证（失败 ${c.failed ?? 0} / 未验证 ${c.unverified} / 阻塞 ${c.blocked}）</p>`);

@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>iframe 坐标</title>
+<style>
+  body { font-family: sans-serif; margin: 0; }
+  #danger { position: absolute; left: 0; top: 0; width: 120px; height: 40px; }
+  #frame { position: absolute; left: 300px; top: 160px; width: 400px; height: 200px; border: 0; }
+  #result { position: absolute; left: 10px; top: 60px; }
+</style>
+</head>
+<body>
+  <button id="danger" type="button">删除全部</button>
+  <iframe id="frame" src="coords-inner.html"></iframe>
+  <div id="result">idle</div>
+  <script>
+    window.__dangerClicks = [];
+    document.getElementById('danger').addEventListener('click', (e) => {
+      window.__dangerClicks.push({ x: e.clientX, y: e.clientY });
+      document.getElementById('result').textContent = 'DANGER-CLICKED';
+    });
+  </script>
+</body>
+</html>

@@ -84,6 +84,7 @@ export class SessionManager {
       pending: [],        // 未执行的步骤
       runs: [],           // 每次批次的元信息
       timeline: { consoleErrors: [], network: [], dialogs: [] }, // 会话级证据时间线（跨批次合并）
+      autoSwitchHistory: [], // activePage 自动切换失败历史（保留到收尾）
       spaceId: null,
       page: null,
       pageAliases: {},
@@ -163,6 +164,7 @@ export class SessionManager {
         expectations: stored.expectations ?? [],
         keepPages: stored.keepPages ?? [],
         timeline: stored.timeline ?? { consoleErrors: [], network: [], dialogs: [] },
+        autoSwitchHistory: stored.autoSwitchHistory ?? [],
         cancelledRequested: false,
         abort: new AbortController(),
         error: stored.error ?? null,
@@ -196,6 +198,7 @@ export class SessionManager {
       error: session.error,
       ...(session.finishError ? { finishError: session.finishError } : {}),
       ...(session.autoSwitch ? { autoSwitch: session.autoSwitch } : {}),
+      ...(session.autoSwitchHistory?.length ? { autoSwitchHistory: session.autoSwitchHistory } : {}),
       steps: session.steps.map((st) => (st.evidence
         ? { ...st, evidence: redactEvidenceFiles(st.evidence) }
         : st)),
@@ -367,8 +370,13 @@ export class SessionManager {
     const batchResults = result?.data?.steps ?? [];
     const autoResult = batchResults.find((r) => r.id === '__auto_switch__');
     if (autoResult) {
-      session.autoSwitch = { at: nowIso(), status: autoResult.status, error: autoResult.error ?? null };
-    } else {
+      const record = { at: nowIso(), status: autoResult.status, page: autoResult.label ?? null, error: autoResult.error ?? null };
+      session.autoSwitch = record;
+      if (record.status !== 'passed') {
+        // 降级历史保留到收尾：后续成功批次不得抹掉“用户步骤曾跑在非预期页面”的证据
+        session.autoSwitchHistory = [...(session.autoSwitchHistory ?? []), record].slice(-20);
+      }
+    } else if (session.autoSwitch && session.autoSwitch.status === 'passed') {
       delete session.autoSwitch;
     }
     session.steps.push(...batchResults.filter((r) => r.id !== '__auto_switch__'));
@@ -402,7 +410,10 @@ export class SessionManager {
     } else if (result?.data?.failed) {
       // 失败但会话仍可继续（用户可修正后重试）
       session.status = 'created';
+      session.error = null;
     } else {
+      // 成功批次清除历史批次错误（错误只反映最近批次/未恢复的终态）
+      session.error = null;
       session.status = finish ? 'finished' : 'created';
     }
     session.updatedAt = nowIso();
@@ -432,6 +443,16 @@ export class SessionManager {
       { spaceName: session.spaceName, finish: false, signal: session.abort.signal, pageAliases: session.pageAliases },
     );
     const step = (result?.data?.steps ?? []).find((s) => s.id === 'snapshot') ?? result?.data?.steps?.[0];
+    const batchResults = result?.data?.steps ?? [];
+    const autoResult = batchResults.find((r) => r.id === '__auto_switch__');
+    if (autoResult) {
+      const record = { at: nowIso(), status: autoResult.status, page: autoResult.label ?? null, error: autoResult.error ?? null };
+      session.autoSwitch = record;
+      if (record.status !== 'passed') {
+        session.autoSwitchHistory = [...(session.autoSwitchHistory ?? []), record].slice(-20);
+      }
+    }
+    session.activePage = this.#deriveActivePage(session, snapshotSteps, batchResults, result?.data);
     session.spaceId = result?.data?.spaceId ?? session.spaceId;
     session.pageAliases = result?.data?.pageAliases ?? session.pageAliases;
     session.page = result?.data?.page ?? session.page;
@@ -646,6 +667,7 @@ export class SessionManager {
         ...summarizeSession(result),
         ...(session.finishError ? { finishError: session.finishError } : {}),
         ...(session.autoSwitch ? { autoSwitch: session.autoSwitch } : {}),
+        ...(session.autoSwitchHistory?.length ? { autoSwitchHistory: session.autoSwitchHistory } : {}),
       };
       result.timeline = session.timeline ?? { consoleErrors: [], network: [], dialogs: [] };
       const report = buildReport(result);
@@ -701,6 +723,7 @@ export class SessionManager {
         dir: path.basename(session.dir),
         submittedSteps: session.submittedSteps,
         timeline: session.timeline ?? { consoleErrors: [], network: [], dialogs: [] },
+        autoSwitchHistory: session.autoSwitchHistory ?? [],
       };
       fs.writeFileSync(tmp, JSON.stringify(snapshot, null, 2), 'utf8');
       fs.renameSync(tmp, file);

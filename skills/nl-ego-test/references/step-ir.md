@@ -156,6 +156,7 @@
 | 字段 | 作用 |
 |---|---|
 | `soft: true` | 软断言：失败不中断后续步骤；默认仍让用例判失败，`strictSoft:false` 可仅记录 |
+| `blocked` | 依赖未通过的步骤判 blocked；blocked 恒判未通过，不受 `strictSoft:false` 放宽 |
 | `verify` | 交互效果判定与自动升级 R0→R3；不写时点击类动作使用默认效果探针（DOM/URL/网络/目标状态） |
 | `allowNoEffect: true` | 显式允许点击后无任何可观测效果（默认会判 `ACTION_NO_EFFECT`） |
 | `timeoutMs` / `ms` | 数字且非负；断言默认 5s、导航 20s |

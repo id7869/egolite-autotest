@@ -32,7 +32,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { buildPlan } from '../core/plan.mjs';
 import { validateSteps, capabilitySummary } from '../core/step-ir.mjs';
-import { collectSecrets, redactSecrets } from '../core/secrets.mjs';
+import { collectSecrets, collectSecretNames, redactSecrets } from '../core/secrets.mjs';
 import { SessionManager, SessionError } from './sessions.mjs';
 import { resolveEgoBrowser } from '../ego/session.mjs';
 
@@ -301,9 +301,11 @@ async function promoteCase({ registry, params, body }) {
   if (!check.ok) {
     return { status: 422, body: { error: { code: 'STEPS_INVALID', message: 'StepIR 校验失败' }, issues: check.issues } };
   }
-  // 固化前脱敏：把已解析的凭据值回填为 {{secret:NAME}}（若有提供 secrets）
+  // 固化前脱敏：把已解析的凭据值回填为 {{secret:NAME}}（若有提供 secrets）。
+  // 未提供 secrets 时拒绝已知含明文凭据的计划：调用方应提交 {{secret:NAME}} 引用或 secrets 映射。
   const secrets = collectSecrets(body?.secrets ?? {}, { file: body?.secretsFile });
   const safeSteps = Object.keys(secrets).length > 0 ? redactSecrets(steps, secrets) : steps;
+  const unresolvedSecrets = collectSecretNames(safeSteps);
   // 固化到用例同目录：<case>.plan.json（可重放计划）
   const planPath = entry.absPath.replace(/\.md$/i, '.plan.json');
   const plan = {
@@ -317,7 +319,14 @@ async function promoteCase({ registry, params, body }) {
     steps: safeSteps,
   };
   fs.writeFileSync(planPath, JSON.stringify(plan, null, 2), 'utf8');
-  return { body: { ok: true, planPath, caseId: entry.id } };
+  return {
+    body: {
+      ok: true,
+      planPath,
+      caseId: entry.id,
+      ...(unresolvedSecrets.length > 0 ? { secretRefs: unresolvedSecrets, note: '计划保留 {{secret:NAME}} 引用；重放时需提供 NL_EGO_SECRET_*' } : {}),
+    },
+  };
 }
 
 async function createSession({ sessions, registry, body, workspaceRoot }) {
@@ -367,7 +376,10 @@ async function sessionSnapshot({ sessions, params }) {
 
 async function sessionSteps({ sessions, params, body }) {
   const steps = body?.steps;
-  const check = validateSteps(steps);
+  // 依赖引用：同批 + 会话历史（跨批次）id 都算已知
+  const session = sessions.get(params[0]);
+  const knownIds = (session.steps ?? []).map((s) => s.id);
+  const check = validateSteps(steps, { knownIds });
   if (!check.ok) {
     return { status: 422, body: { error: { code: 'STEPS_INVALID', message: 'StepIR 校验失败' }, issues: check.issues } };
   }

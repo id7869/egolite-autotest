@@ -279,7 +279,7 @@ created → running ⇄ waiting_human(agentDelegatedToUser)
 | 断言 | `tableCell`（表头列+行键）、`rowByKey`、`tabActive`、`businessErrorEvidence`（约 4 个，30→34） |
 | 结果字段 | `receipt`、`effectiveLocator`、`blocked`、`blockedBy`（已实现）；`systemDefectId`、逐步 `evidence.timeline`（计划，当前为 `session.timeline`） |
 | 会话 API | `resume`、`takeover`、`keepPages`、`activePage` |
-| Promote | 脱敏（已实现）；前缀固化、plan 元数据（计划） |
+| Promote | 脱敏（已实现；需调用方提供 secrets/sessionId，否则计划保留 {{secret:NAME}} 引用）；前缀固化、plan 元数据（计划） |
 
 ---
 
@@ -311,32 +311,32 @@ created → running ⇄ waiting_human(agentDelegatedToUser)
 
 | TaskSpace API | 状态 |
 |---|---|
-| `spaceId/name/ownership` | ownership 未用 |
+| `spaceId/name/ownership` | ✅（ownership 用于恢复/接管） |
 | `pages()` | ✅ |
-| `tabs()` | ❌ |
-| `page(label)` | ✅（truthy 陷阱） |
+| `tabs()` | ✅ |
+| `page(label)` | ✅（不再作为存在性判断） |
 | `userPage()` | ✅（接管/claim 后选取页面） |
 | `newPage()` | ✅ |
-| `adopt()` | ❌ |
-| `release()` | ❌ |
-| `waitForControl()` | ✅（未实测） |
-| `handOff()` | ✅（未实测） |
-| `finish({keep})` | ⚠️ 未暴露 keep |
-| `cdp()` | ⚠️ 仅 Browser.setPermission |
+| `adopt()` | ✅ |
+| `release()` | ✅（agent 页守卫） |
+| `waitForControl()` | ✅ |
+| `handOff()` | ✅ |
+| `finish({keep})` | ✅ |
+| `cdp()` | ✅ |
 
 | Page API | 状态 |
 |---|---|
-| `url/title/label/targetId/openedBy` | openedBy 未用 |
-| `info()` | ❌ |
-| `snapshot()` | ✅（scope 仅透传） |
+| `url/title/label/targetId/openedBy` | ✅ |
+| `info()` | ✅ |
+| `snapshot()` | ✅（scope/root） |
 | `screenshot()` | ✅ |
 | `goto/reload/waitForURL/waitForSelector/waitForLoadState/waitForFunction/waitForTimeout` | ✅ |
 | `click/dblclick/hover/dragAndDrop/fill/selectOption/focus/press/setInputFiles` | ✅ |
 | `waitForFileChooser` | ✅ |
 | `acceptDialog/dismissDialog` | ✅ |
 | `mouse.*` / `keyboard.*` | ✅ |
-| `evaluate` | ✅（占比过高） |
-| `fetch` | ❌ |
+| `evaluate` | ✅ |
+| `fetch` | ✅ |
 | `cdp` | ✅ |
 | `events` | ✅ |
 | `waitForEvent("download")` | ✅ |

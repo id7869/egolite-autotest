@@ -493,6 +493,55 @@ test('会话：HTTP 创建会话（casePath）也能加载预期结果', async (
   fs.rmSync(root, { recursive: true, force: true });
 });
 
+test('StepIR：validateSteps 校验依赖引用（同批/knownIds/自引用/未知）', () => {
+  assert.equal(validateSteps([{ id: 'a', action: 'reload' }, { id: 'b', action: 'reload', dependsOn: ['a'] }]).ok, true);
+  assert.equal(validateSteps([{ id: 'b', action: 'reload', dependsOn: ['x'] }]).ok, false);
+  assert.equal(validateSteps([{ id: 'b', action: 'reload', dependsOn: ['x'] }], { knownIds: ['x'] }).ok, true);
+  assert.equal(validateSteps([{ id: 'a', action: 'reload', dependsOn: ['a'] }]).ok, false);
+});
+
+test('会话：autoSwitch 降级历史跨成功批次保留并进报告', async () => {
+  const root = tmpRoot();
+  let call = 0;
+  const runner = async (steps, opts = {}) => {
+    call += 1;
+    const results = (steps ?? []).map((s) => (s.id === '__auto_switch__' && call === 2
+      ? { id: s.id, action: s.action, status: 'failed', error: { category: 'LOCATOR_NOT_FOUND', message: 'ghost' }, durationMs: 0 }
+      : { id: s.id, action: s.action, status: 'passed', durationMs: 1 }));
+    return { data: { spaceId: 1, spaceName: opts.spaceName, page: 'p1', url: 'u', title: 't', steps: results, failed: results.some((r) => r.status === 'failed') } };
+  };
+  const mgr = new SessionManager({ runner, runsRoot: root });
+  const s = mgr.create({});
+  await mgr.addSteps(s.id, [{ id: 'n1', action: 'newPage', label: 'tmp' }]);
+  await mgr.addSteps(s.id, [{ id: 'u1', action: 'reload' }]);
+  await mgr.addSteps(s.id, [{ id: 'u2', action: 'reload' }]);
+  const view = mgr.view(mgr.get(s.id));
+  assert.equal(view.autoSwitchHistory.length, 1, '降级历史不能被后续成功批次抹掉');
+  const done = await mgr.finishSession(s.id);
+  const report = JSON.parse(fs.readFileSync(done.reportPath.replace(/report\.html$/, 'report.json'), 'utf8'));
+  assert.equal(report.sessionSummary.autoSwitchHistory.length, 1);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('会话：历史批次错误在成功批次后清除，报告不假阴性', async () => {
+  const root = tmpRoot();
+  let call = 0;
+  const runner = async (steps, opts = {}) => {
+    call += 1;
+    if (call === 1) throw new Error('临时错误');
+    return { data: { spaceId: 1, spaceName: opts.spaceName, page: 'p1', url: 'u', title: 't', steps: (steps ?? []).map((x) => ({ id: x.id, action: x.action, status: 'passed', durationMs: 1 })), failed: false } };
+  };
+  const mgr = new SessionManager({ runner, runsRoot: root });
+  const s = mgr.create({});
+  await assert.rejects(() => mgr.addSteps(s.id, [{ id: 'e1', action: 'reload' }]));
+  await mgr.addSteps(s.id, [{ id: 'e2', action: 'reload' }]);
+  assert.equal(mgr.view(mgr.get(s.id)).error, null);
+  const done = await mgr.finishSession(s.id);
+  const report = JSON.parse(fs.readFileSync(done.reportPath.replace(/report\.html$/, 'report.json'), 'utf8'));
+  assert.equal(report.status, 'passed');
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
 test('报告：verified 徽标样式存在，覆盖率含 failed', async () => {
   const { renderHtmlReport, summarizeSession } = await import('../src/core/report.mjs');
   const result = {

@@ -169,8 +169,12 @@ export function isValidTarget(target) {
   return typeof target.by === 'string' && target.by.length > 0;
 }
 
-/** 校验整组步骤 */
-export function validateSteps(steps) {
+/**
+ * 校验整组步骤。
+ * - ids：同批 id 集合（重复/依赖引用校验）
+ * - knownIds：额外已知 id（跨批次 history），用于依赖引用校验
+ */
+export function validateSteps(steps, options = {}) {
   if (!Array.isArray(steps)) return { ok: false, issues: [{ code: 'STEPS_INVALID', message: 'steps 必须是数组', path: '' }] };
   const issues = [];
   const ids = new Set();
@@ -179,8 +183,19 @@ export function validateSteps(steps) {
       if (ids.has(step.id)) issues.push({ code: 'STEP_ID_DUPLICATE', message: `步骤 id 重复：${step.id}`, path: `steps[${index}].id` });
       ids.add(step.id);
     }
+  });
+  const known = new Set([...ids, ...(Array.isArray(options.knownIds) ? options.knownIds : [])]);
+  steps.forEach((step, index) => {
     const r = validateStep(step);
     if (!r.ok) for (const issue of r.issues) issues.push({ ...issue, path: issue.path ? `steps[${index}].${issue.path}` : `steps[${index}]` });
+    // 同批/跨批依赖引用必须存在且不能是自引用（运行期仍会按状态判 blocked）
+    for (const dep of Array.isArray(step?.dependsOn) ? step.dependsOn : []) {
+      if (dep === step.id) {
+        issues.push({ code: 'STEP_DEPENDENCY_INVALID', message: `步骤 ${step.id} 不能依赖自身`, path: `steps[${index}].dependsOn` });
+      } else if (!known.has(dep)) {
+        issues.push({ code: 'STEP_DEPENDENCY_UNKNOWN', message: `依赖的步骤不存在：${dep}`, path: `steps[${index}].dependsOn` });
+      }
+    }
   });
   return { ok: issues.length === 0, issues };
 }

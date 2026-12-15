@@ -87,10 +87,6 @@ async function selectInitialPage(task, preferUser) {
   try { tabs = await task.tabs(); } catch {}
   const kept = tabs.find((t) => t.active) ?? tabs[0];
   if (kept) {
-    if (kept.label) {
-      const p = managed.find((x) => x.label === kept.label);
-      if (p) return p;
-    }
     try {
       return await task.adopt(kept.page);
     } catch {
@@ -105,7 +101,7 @@ async function selectInitialPage(task, preferUser) {
 /** 主入口 */
 export async function run(input) {
   const spaceName = input.spaceName || `nl-ego-${Date.now()}`;
-  const resuming = input.resume === true || input.takeover === true;
+  const resuming = input.resume === true || input.takeover === true || input.claim === true;
   // 恢复/接管：按 ownership 恢复已存在的 Space；普通批次按名附着（首启时创建新 Space）
   const task = resuming
     ? await resolveExistingTaskSpace(spaceName, { claim: input.claim === true })
@@ -396,13 +392,12 @@ async function executeStep(ctx, step, record) {
     }
     case 'dispatchEvent': {
       const css = await resolveCss(page, step.target);
-      await page.evaluate(
-        ({ raw, type, init }) => {
-          const el = document.querySelector(raw);
-          if (!el) throw new Error('element not found');
-          el.dispatchEvent(new Event(type, init ?? { bubbles: true }));
-        },
-        { raw: css, type: step.eventType, init: step.eventInit },
+      await withQuery(page, `(find, a) => {
+        const el = find(a.raw);
+        if (!el) throw new Error('element not found');
+        el.dispatchEvent(new Event(a.type, a.init ?? { bubbles: true }));
+        return true;
+      }`, { raw: css, type: step.eventType, init: step.eventInit },
       );
       return;
     }
@@ -493,11 +488,12 @@ async function executeStep(ctx, step, record) {
           // 未管理标签无法直接作为 Page 使用：先 adopt
           if (!tab.label) {
             hit = await ctx.task.adopt(tab.page);
-            if (step.label) ctx.pageAliases.set(step.label, hit);
           }
         }
       }
       if (!hit) throw new Error(`标签页不存在：${step.label ?? (step.active ? '(active)' : step.url ?? '')}`);
+      // label 作为 alias 统一登记（无论命中已管理页还是 adopt 的页），供 release/closePage 使用
+      if (step.label) ctx.pageAliases.set(step.label, hit);
       ctx.setPage(hit);
       ctx.rebindPump?.(hit);
       await resetConsoleErrors(ctx);
@@ -570,7 +566,13 @@ async function executeStep(ctx, step, record) {
       const target = alias ?? (step.label
         ? (await ctx.task.pages()).find((p) => p.label === step.label)
         : ctx.getPage());
-      if (target) await target.close();
+      if (!target) {
+        // 不存在/别名未登记的标签：明确失败，不能静默当成功
+        const err = new Error(`关闭失败：标签页不存在（${step.label ?? '(当前页)'}）`);
+        err.code = 'LOCATOR_NOT_FOUND';
+        throw err;
+      }
+      await target.close();
       const rest = await ctx.task.pages();
       if (rest.length > 0) ctx.setPage(rest[0]);
       return;
@@ -1246,7 +1248,38 @@ async function beginEffectProbe(ctx, page, selector, windowMs) {
   const url = page.url();
   const ok = await page.evaluate((sel) => {
     try { window.__nlProbe?.obs?.forEach((o) => o.disconnect()); } catch {}
-    const findEl = (s) => { if (!s) return null; try { return document.querySelector(s); } catch (e) { return null; } };
+    // 收集主文档 + 同源 iframe + open shadow root，供元素定位与 MutationObserver 使用
+    const roots = [];
+    const seen = new Set();
+    const addRoot = (r) => { if (r && !seen.has(r)) { seen.add(r); roots.push(r); } };
+    const walkDoc = (doc, depth) => {
+      if (!doc || depth > 4 || seen.has(doc)) return;
+      addRoot(doc);
+      for (const f of doc.querySelectorAll('iframe, frame')) {
+        try { if (f.contentDocument) walkDoc(f.contentDocument, depth + 1); } catch (e) {}
+      }
+    };
+    const walkShadow = (root, depth) => {
+      if (!root || depth > 4) return;
+      let els;
+      try { els = [...root.querySelectorAll('*')]; } catch (e) { return; }
+      for (const node of els) {
+        if (node.shadowRoot) {
+          addRoot(node.shadowRoot);
+          walkShadow(node.shadowRoot, depth + 1);
+        }
+      }
+    };
+    walkDoc(document, 0);
+    const docRoots = roots.slice();
+    for (const d of docRoots) walkShadow(d, 0);
+    const findEl = (s) => {
+      if (!s) return null;
+      for (const r of roots) {
+        try { const el = r.querySelector(s); if (el) return el; } catch (e) {}
+      }
+      return null;
+    };
     const el = findEl(sel);
     window.__nlProbe = {
       count: 0,
@@ -1255,32 +1288,12 @@ async function beginEffectProbe(ctx, page, selector, windowMs) {
       url: location.href,
       outer: el ? el.outerHTML : null,
       checked: el && 'checked' in el ? Boolean(el.checked) : null,
-      connected: Boolean(el),
+      // 非 CSS 选择器无法定位目标：按“未知”处理，避免 connected:false 造成空判生效
+      connected: sel ? Boolean(el) : true,
       selector: sel,
     };
-    const obs = new MutationObserver((ms) => {
-      const p = window.__nlProbe;
-      for (const m of ms) {
-        if (p.phase === 'baseline') p.baseline.add(m.target);
-        else if (!p.baseline.has(m.target)) p.count += 1;
-      }
-    });
-    const targets = [document.documentElement];
-    // 同时观察 open shadow root，避免 shadow DOM 内的变更被漏判
-    const walkShadow = (root, depth) => {
-      if (!root || depth > 4) return;
-      let els;
-      try { els = [...root.querySelectorAll('*')]; } catch (e) { return; }
-      for (const node of els) {
-        if (node.shadowRoot) {
-          targets.push(node.shadowRoot);
-          walkShadow(node.shadowRoot, depth + 1);
-        }
-      }
-    };
-    walkShadow(document, 0);
     const observers = [];
-    for (const t of targets) {
+    const observeTarget = (t) => {
       const o = new MutationObserver((ms) => {
         const p = window.__nlProbe;
         for (const m of ms) {
@@ -1292,6 +1305,10 @@ async function beginEffectProbe(ctx, page, selector, windowMs) {
         o.observe(t, { subtree: true, childList: true, attributes: true, characterData: true });
         observers.push(o);
       } catch (e) {}
+    };
+    for (const r of roots) {
+      if (r.nodeType === 9) observeTarget(r.documentElement);
+      else observeTarget(r);
     }
     window.__nlProbe.obs = observers;
     return true;
@@ -1328,11 +1345,10 @@ async function probeHasEffect(page, ctx, probe) {
       if (pagesNow > (probe.pagesBefore ?? 0)) return true;
     } catch {}
     if (dialogIsOpen(ctx)) return true;
-    const state = await page.evaluate((sel) => {
+    const state = await withQuery(page, `(find, sel) => {
       const p = window.__nlProbe;
       if (!p) return null;
-      const findEl = (s) => { if (!s) return null; try { return document.querySelector(s); } catch (e) { return null; } };
-      const el = findEl(sel);
+      const el = find(sel);
       return {
         count: p.count,
         url: location.href,
@@ -1341,9 +1357,9 @@ async function probeHasEffect(page, ctx, probe) {
         startOuter: p.outer,
         checked: el && 'checked' in el ? Boolean(el.checked) : null,
         startChecked: p.checked,
-        connected: Boolean(el),
+        connected: el ? true : p.connected,
       };
-    }, String(probe.selector ?? '')).catch((error) => {
+    }`, String(probe.selector ?? '')).catch((error) => {
       // evaluate 被对话框/导航打断：按「可能生效」处理，避免误杀（真实无效点击仍会走升级）
       if (/PageDialogOpened|dialog/i.test(String(error?.message ?? error))) return { dialogError: true };
       return null;
@@ -1407,7 +1423,25 @@ async function centerOf(page, css) {
     if (!el) return null;
     el.scrollIntoView({ block: 'center' });
     const r = el.getBoundingClientRect();
-    return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
+    let x = r.x + r.width / 2;
+    let y = r.y + r.height / 2;
+    // 逐层换算到顶层视口坐标：page.mouse.click 派发的是顶层 CDP 坐标
+    let win = el.ownerDocument?.defaultView;
+    let guard = 0;
+    while (win && win !== window && guard < 10) {
+      guard += 1;
+      let frameEl = null;
+      try { frameEl = win.frameElement; } catch (e) { return null; } // 跨域无法换算
+      if (!frameEl) return null;
+      const fr = frameEl.getBoundingClientRect();
+      const scaleX = frameEl.clientWidth ? fr.width / frameEl.clientWidth : 1;
+      const scaleY = frameEl.clientHeight ? fr.height / frameEl.clientHeight : 1;
+      x = fr.x + x * scaleX;
+      y = fr.y + y * scaleY;
+      win = frameEl.ownerDocument?.defaultView;
+    }
+    if (win !== window) return null;
+    return { x: Math.round(x), y: Math.round(y) };
   }`, raw);
 }
 

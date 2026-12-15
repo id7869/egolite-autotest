@@ -49,7 +49,8 @@ click/dblclick/rightclick/hover 等原生动作会返回回执，框架记录在
 - `tabs` 返回 `label/active/openedBy/title/url/managed`；
 - `adopt` 接管未管理标签（用户新开、popup）；
 - `release` 把用户/未知来源标签交还用户（不关闭）；agent 创建的标签请用 `closePage` 关闭；
-- 会话会记住 activePage，下一批自动切换，无需手工 `switchPage`。
+- 会话会记住 activePage，下一批自动切换，无需手工 `switchPage`；
+  自动切换失败会降级为「继续在当前页执行」并记录 `autoSwitch`（保留历史），报告中显式提示。
 
 ## 4. 认证 fetch
 

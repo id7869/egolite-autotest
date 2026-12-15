@@ -122,7 +122,9 @@ function finalizeVisualAssertions(steps, runSteps) {
  * @param {{spaceName?:string, exe?:string, timeoutMs?:number, finish?:boolean, keepRunDir?:boolean,
  *   visualBaselineDir?:string, evidenceDir?:string, trace?:boolean, stepRetries?:number,
  *   filesDir?:string, signal?:AbortSignal, secrets?:Record<string,string>, secretsFile?:string,
- *   takeover?:boolean, keepPages?:string[]}} [options]
+ *   takeover?:boolean, resume?:boolean, claim?:boolean, keepPages?:string[], history?:Array<{id:string,status:string}>,
+ *   pageAliases?:Record<string,string>, stopOnFailure?:boolean, evidenceScreenshot?:boolean,
+ *   strictSoft?:boolean, trace?:boolean}} [options]
  */
 /**
  * 构造执行器输入（纯函数，便于单测校验字段是否透传）。
@@ -218,6 +220,7 @@ export async function executeSteps(inputSteps, options = {}) {
       // 恢复/接管类错误给出明确 HTTP 语义（不伪装成 500 内部错误）
       if (err.code === 'EGO_SPACE_NOT_FOUND') err.httpStatus = 409;
       else if (err.code === 'CAPABILITY_UNAVAILABLE') err.httpStatus = 501;
+      else if (err.code === 'EGO_TASK_SPACE_NAME_IN_USE') err.httpStatus = 409;
       else if (err.code === 'HUMAN_CONTROL' || /EGO_TASK_SPACE_USER_IN_CONTROL/.test(String(err.message ?? ''))) {
         err.code = 'HUMAN_CONTROL';
         err.httpStatus = 409;
@@ -249,6 +252,10 @@ export async function executeSteps(inputSteps, options = {}) {
           error.details.stderr = redactSecrets(error.details.stderr, secrets);
         }
       }
+    }
+    if (options.keepRunDir && error && typeof error === 'object') {
+      // 保留目录时把路径带回给调用方，避免无人引用的残留
+      error.details = { ...(error.details ?? {}), runDir };
     }
     throw error;
   } finally {

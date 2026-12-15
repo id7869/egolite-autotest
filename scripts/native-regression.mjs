@@ -80,6 +80,7 @@ try {
     { id: 'n19', action: 'assert', assert: { kind: 'title', expected: '子页面' } },
     { id: 'n20', action: 'info' },
     { id: 'n21', action: 'closePage', label: 'popup' },
+    { id: 'n22', action: 'tabs' },
   ];
 
   runResult = await executeSteps(steps, {
@@ -136,6 +137,26 @@ try {
   const byId2 = new Map((batch2.data?.steps ?? []).map((s) => [s.id, s]));
   check('dependsOn 跨批次阻塞', byId2.get('c1')?.status === 'blocked' && byId2.get('c2')?.status === 'blocked', `${byId2.get('c1')?.status}/${byId2.get('c2')?.status}`);
   check('tabs/popup/switchPage(url)/info', byId.get('n17')?.status === 'passed' && Array.isArray(byId.get('n17')?.tabs) && byId.get('n17').tabs.length > 0 && byId.get('n18')?.status === 'passed' && byId.get('n19')?.status === 'passed' && byId.get('n20')?.info?.url?.includes('child.html'), JSON.stringify(byId.get('n17')?.tabs ?? null).slice(0, 160));
+  check('switchPage label+url 登记 alias，closePage 真正关闭', byId.get('n21')?.status === 'passed' && Array.isArray(byId.get('n22')?.tabs) && !byId.get('n22').tabs.some((t) => String(t.url ?? '').includes('child.html')), JSON.stringify(byId.get('n22')?.tabs ?? null).slice(0, 160));
+  // iframe R1 坐标：R1 真实鼠标必须按顶层坐标点击，不能按子文档坐标误点顶层按钮
+  const coords = await executeSteps(
+    [
+      { id: 'r1', action: 'goto', url: `${base}/coords.html` },
+      { id: 'r2', action: 'click', target: { by: 'css', selector: '#innerBox' }, timeoutMs: 8000 },
+      { id: 'r3', action: 'evaluate', expression: '() => ({ danger: (window.__dangerClicks || []).length, result: document.getElementById("result")?.textContent })' },
+    ],
+    { spaceName: `nl-native-coords-${Date.now()}`, finish: true, stopOnFailure: false, timeoutMs: 60000 },
+  );
+  const coordsSteps = new Map((coords.data?.steps ?? []).map((x) => [x.id, x]));
+  check('iframe 内 R1 不误点顶层元素', coordsSteps.get('r3')?.result?.danger === 0 && coordsSteps.get('r3')?.result?.result !== 'DANGER-CLICKED', JSON.stringify(coordsSteps.get('r3')?.result ?? null));
+
+  // blocked-only（真实执行器）：整批依赖未知 id → blockedCount=1 且 failed=true
+  const blockedRun = await executeSteps(
+    [{ id: 'bo1', action: 'reload', dependsOn: ['does_not_exist'] }],
+    { spaceName: `nl-native-blocked-${Date.now()}`, finish: true, stopOnFailure: false, timeoutMs: 60000 },
+  );
+  check('blocked-only 判失败', blockedRun.data?.failed === true && blockedRun.data?.blockedCount === 1, `failed=${blockedRun.data?.failed} blocked=${blockedRun.data?.blockedCount}`);
+
   // claim：finish({keep}) 之后按 guide claim 并 adopt kept tab 继续（站点仍开启）
   const claimSpace = `nl-native-claim-${Date.now()}`;
   const claimUrl = `${base}/native.html`;
@@ -184,6 +205,8 @@ try {
     await mgr.finishSession(sess.id);
     const resumed = await mgr.resume(sess.id);
     check('会话 finish(keep)→resume 可用', resumed.status === 'created', JSON.stringify(resumed.error ?? null));
+    // 收尾不再保留页面，避免留下 user-owned TaskSpace
+    await mgr.setKeepPages(sess.id, []);
     await mgr.finishSession(sess.id).catch(() => undefined);
   } finally {
     fs.rmSync(runsRoot, { recursive: true, force: true });
