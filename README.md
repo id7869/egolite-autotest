@@ -61,7 +61,7 @@ src/
 └─ ego/        执行器（spawn CLI / 运行时执行 / 事件泵 / 定位 / 断言）
 skills/nl-ego-test/   Agent skill（HTTP API 驱动）
 scripts/              回归、验证与 CI 门禁
-tests/                单测（117 项）与夹具
+tests/                单测（166 项）与夹具
 docs/                 方案、能力模型、实现审计、验证记录
 ```
 

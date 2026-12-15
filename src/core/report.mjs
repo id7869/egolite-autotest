@@ -63,7 +63,83 @@ const STATUS_STYLE = {
   cancelled: { color: '#555', bg: '#eee', label: '取消' },
   'soft-failed': { color: '#8a4b00', bg: '#fff4e5', label: '软失败' },
   retrying: { color: '#8a4b00', bg: '#fff4e5', label: '重试中' },
+  blocked: { color: '#6e40c9', bg: '#f3efff', label: '阻塞' },
+  skipped: { color: '#57606a', bg: '#eef1f4', label: '跳过' },
+  unverified: { color: '#8a4b00', bg: '#fff4e5', label: '未验证' },
+  verified: { color: '#0a7d32', bg: '#e8f6ed', label: '已验证' },
 };
+
+/**
+ * 汇总会话级产物：预期覆盖率、阻塞步骤、系统缺陷台账。
+ * 输入为会话包装后的 result（见 sessions.writeRunArtifacts），可选附加 expectations/defects。
+ */
+export function summarizeSession(result) {
+  const steps = (result.results?.[0]?.rows?.[0]?.steps ?? []);
+  const blocked = steps.filter((s) => s.blocked || s.status === 'blocked').map((s) => ({ id: s.id, blockedBy: s.blockedBy ?? null, reason: s.error?.message ?? null }));
+  const defects = [];
+  const seen = new Set();
+  for (const s of steps) {
+    if (s.error?.systemDefect) {
+      const key = `${s.error.category}:${s.error.message ?? ''}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        defects.push({ category: s.error.category, message: s.error.message ?? '', stepIds: [s.id] });
+      } else {
+        const hit = defects.find((d) => `${d.category}:${d.message}` === key);
+        if (hit) hit.stepIds.push(s.id);
+      }
+    }
+  }
+  const expectations = (result.expectations ?? []).map((e) => (typeof e === 'string'
+    ? { text: e, status: 'unverified', evidence: null }
+    : { text: e.text, status: e.status ?? 'unverified', evidence: e.evidence ?? null }));
+  const verified = expectations.filter((e) => e.status === 'verified').length;
+  return {
+    blocked,
+    defects,
+    expectations,
+    coverage: {
+      total: expectations.length,
+      verified,
+      failed: expectations.filter((e) => e.status === 'failed').length,
+      unverified: expectations.filter((e) => e.status === 'unverified').length,
+      blocked: expectations.filter((e) => e.status === 'blocked').length,
+    },
+  };
+}
+
+function renderSessionSummary(summary) {
+  if (!summary) return '';
+  const parts = [];
+  if (summary.finishError) {
+    parts.push(`<p class="err">收尾失败：${escapeHtml(summary.finishError.message ?? '')}（keep=${escapeHtml(JSON.stringify(summary.finishError.keep ?? []))}）</p>`);
+  }
+  if (summary.autoSwitch?.status && summary.autoSwitch.status !== 'passed') {
+    parts.push(`<p class="degraded">activePage 自动切换失败（${escapeHtml(summary.autoSwitch.at ?? '')}，已继续在当前页执行）：${escapeHtml(summary.autoSwitch.error?.message ?? summary.autoSwitch.status)}</p>`);
+  }
+  if (summary.errorHistory?.length) {
+    const items = summary.errorHistory.map((h) => `${escapeHtml(h.at ?? '')} ${escapeHtml(h.error?.code ?? '')} ${escapeHtml(h.error?.message ?? '')}`).join('<br>');
+    parts.push(`<details><summary>已恢复的批次错误（${summary.errorHistory.length} 次）</summary><p class="degraded">${items}</p></details>`);
+  }
+  if (summary.autoSwitchHistory?.length) {
+    const items = summary.autoSwitchHistory.map((h) => `${escapeHtml(h.at ?? '')} ${escapeHtml(h.status ?? '')} ${escapeHtml(h.error?.message ?? '')}`).join('<br>');
+    parts.push(`<details><summary>activePage 自动切换失败历史（${summary.autoSwitchHistory.length} 次）</summary><p class="degraded">${items}</p></details>`);
+  }
+  if (summary.coverage?.total > 0) {
+    const c = summary.coverage;
+    parts.push(`<p class="meta">预期结果覆盖率：${c.verified}/${c.total} 已验证（失败 ${c.failed ?? 0} / 未验证 ${c.unverified} / 阻塞 ${c.blocked}）</p>`);
+    parts.push('<ul class="meta">' + summary.expectations.map((e) => `<li>${badge(e.status)} ${escapeHtml(e.text)}</li>`).join('') + '</ul>');
+  }
+  if (summary.blocked?.length) {
+    parts.push(`<p class="meta">阻塞步骤：${summary.blocked.map((b) => escapeHtml(b.id) + (b.blockedBy ? `（上游 ${escapeHtml(b.blockedBy)}）` : '')).join('、')}</p>`);
+  }
+  if (summary.defects?.length) {
+    parts.push('<details open><summary>系统缺陷（' + summary.defects.length + '）</summary><ul>' +
+      summary.defects.map((d) => `<li><code>${escapeHtml(d.category)}</code> ${escapeHtml(d.message)} <span class="meta">（步骤 ${escapeHtml(d.stepIds.join(', '))}）</span></li>`).join('') +
+      '</ul></details>');
+  }
+  return parts.join('\n');
+}
 
 function badge(status) {
   const s = STATUS_STYLE[status] ?? STATUS_STYLE.error;
@@ -140,6 +216,7 @@ export function renderHtmlReport(result) {
     · 行 ${result.stats.rows}（通过 ${result.stats.rowPassed} / 失败 ${result.stats.rowFailed} / flaky ${result.stats.flaky}）
     · 耗时 ${formatDuration(result.stats.durationMs)}
     · ${escapeHtml(result.finishedAt)}</p>
+  ${renderSessionSummary(result.sessionSummary)}
   ${rows.join('\n')}
 </body></html>`;
 }
@@ -162,7 +239,7 @@ function renderTestRows(test) {
             .map((img) => `<figure class="shot"><img src="${img.uri}" alt="${escapeHtml(img.label)}"><figcaption>${escapeHtml(img.label)}</figcaption></figure>`)
             .join('');
           const evidence = s.evidence
-            ? `<details><summary>失败现场</summary>${images}<pre>${escapeHtml(JSON.stringify(redactEvidenceFiles({ url: s.evidence.url, title: s.evidence.title, interactive: s.evidence.interactive, console: s.evidence.console, network: s.evidence.network, files: s.evidence.files, screenshot: s.evidence.screenshot, diffFile: s.evidence.diffFile }), null, 2))}</pre></details>`
+            ? `<details><summary>失败现场</summary>${images}<pre>${escapeHtml(JSON.stringify(redactEvidenceFiles({ url: s.evidence.url, title: s.evidence.title, interactive: s.evidence.interactive, console: s.evidence.console, network: s.evidence.network, business: s.evidence.business, files: s.evidence.files, screenshot: s.evidence.screenshot, diffFile: s.evidence.diffFile }), null, 2))}</pre></details>`
             : '';
           return `<tr>
             <td>${escapeHtml(s.id)}</td>

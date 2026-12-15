@@ -2,7 +2,7 @@
 
 > 本文件由 `node scripts/gen-skill-reference.mjs` 从 `src/core/actions.mjs` 与 `src/core/assertions.mjs` 生成，请勿手改。
 
-动作 **80** 个 · 断言 **30** 个。
+动作 **85** 个 · 断言 **34** 个。
 
 ## 动作
 
@@ -64,10 +64,14 @@
 | 动作 | 必填 | 可选 | ego 承载 |
 |---|---|---|---|
 | `newPage` | — | label | `task.newPage` |
-| `switchPage` | label | — | `task.pages` |
+| `switchPage` | — | label, active, url | `task.pages / task.tabs` |
 | `closePage` | — | label | `page.close` |
+| `tabs` | — | — | `task.tabs` |
+| `adopt` | — | label, active | `task.adopt` |
+| `release` | label | — | `task.release` |
 | `screenshot` | — | path, fullPage, clip | `page.screenshot` |
-| `snapshot` | — | scope | `page.snapshot` |
+| `snapshot` | — | scope, root | `page.snapshot` |
+| `info` | — | — | `page.info` |
 | `pdf` | — | path | `CDP Page.printToPDF` |
 | `mhtml` | — | path | `CDP Page.captureSnapshot` |
 
@@ -82,7 +86,7 @@
 | `waitForURL` | pattern | — | `page.waitForURL` |
 | `waitForResponse` | pattern | — | `page.events() 轮询 Network` |
 | `waitForRequest` | pattern | — | `page.events() 轮询 Network` |
-| `waitForDownload` | — | saveAs | `page.waitForEvent("download")` |
+| `waitForDownload` | — | saveAs, trigger | `page.waitForEvent("download")` |
 | `waitForPopup` | — | — | `page.waitForEvent("popup")` |
 
 ### 对话框与弹窗（dialog）
@@ -134,6 +138,7 @@
 | 动作 | 必填 | 可选 | ego 承载 |
 |---|---|---|---|
 | `evaluate` | expression | argument | `page.evaluate` |
+| `fetch` | url | method, headers, body, timeoutMs, saveAs, expectStatus, maxBodyBytes | `page.fetch` |
 | `handoff` | — | reason, timeoutMs | `task.handOff` |
 | `waitForControl` | — | timeoutMs | `task.waitForControl` |
 
@@ -151,6 +156,9 @@
 | 字段 | 作用 |
 |---|---|
 | `soft: true` | 软断言：失败不中断后续步骤；默认仍让用例判失败，`strictSoft:false` 可仅记录 |
+| `blocked` | 依赖未通过的步骤判 blocked；blocked 恒判未通过，不受 `strictSoft:false` 放宽 |
+| `dependsOn: ["s1"]` | 依赖同批前序或会话历史步骤；未执行/未通过 → blocked（未知 id 在校验期报 `STEP_DEPENDENCY_UNKNOWN`） |
+| `expectation: 0|"文本"` | 断言步骤关联用例预期结果，用于报告覆盖率（仅 assert 步骤） |
 | `verify` | 交互效果判定与自动升级 R0→R3；不写时点击类动作使用默认效果探针（DOM/URL/网络/目标状态） |
 | `allowNoEffect: true` | 显式允许点击后无任何可观测效果（默认会判 `ACTION_NO_EFFECT`） |
 | `timeoutMs` / `ms` | 数字且非负；断言默认 5s、导航 20s |
@@ -168,73 +176,77 @@
 
 ### 元素（element）
 
-| 断言 | 需要 target | expected 类型 | 额外字段 |
-|---|---|---|---|
-| `text` | 是 | string | — |
-| `exactText` | 是 | string | — |
-| `value` | 是 | string | — |
-| `attribute` | 是 | string | name |
-| `css` | 是 | string | property |
-| `class` | 是 | string | — |
-| `visible` | 是 | boolean | — |
-| `hidden` | 是 | boolean | — |
-| `attached` | 是 | boolean | — |
-| `detached` | 是 | boolean | — |
-| `enabled` | 是 | boolean | — |
-| `disabled` | 是 | boolean | — |
-| `checked` | 是 | boolean | — |
-| `editable` | 是 | boolean | — |
-| `focused` | 是 | boolean | — |
-| `inViewport` | 是 | boolean | — |
-| `count` | 是 | number | — |
+| 断言 | 需要 target | expected 类型 | 必填字段 | 额外字段 |
+|---|---|---|---|---|
+| `text` | 是 | string | — | — |
+| `exactText` | 是 | string | — | — |
+| `value` | 是 | string | — | — |
+| `attribute` | 是 | string | — | name |
+| `css` | 是 | string | — | property |
+| `class` | 是 | string | — | — |
+| `visible` | 是 | boolean | — | — |
+| `hidden` | 是 | boolean | — | — |
+| `attached` | 是 | boolean | — | — |
+| `detached` | 是 | boolean | — | — |
+| `enabled` | 是 | boolean | — | — |
+| `disabled` | 是 | boolean | — | — |
+| `checked` | 是 | boolean | — | — |
+| `editable` | 是 | boolean | — | — |
+| `focused` | 是 | boolean | — | — |
+| `inViewport` | 是 | boolean | — | — |
+| `count` | 是 | number | — | — |
 
 ### 页面（page）
 
-| 断言 | 需要 target | expected 类型 | 额外字段 |
-|---|---|---|---|
-| `url` | 否 | string | — |
-| `title` | 否 | string | — |
+| 断言 | 需要 target | expected 类型 | 必填字段 | 额外字段 |
+|---|---|---|---|---|
+| `url` | 否 | string | — | — |
+| `title` | 否 | string | — | — |
+| `tabActive` | 否 | string | — | — |
 
 ### 表格（table）
 
-| 断言 | 需要 target | expected 类型 | 额外字段 |
-|---|---|---|---|
-| `row` | 是 | string | — |
-| `rowCount` | 是 | number | — |
+| 断言 | 需要 target | expected 类型 | 必填字段 | 额外字段 |
+|---|---|---|---|---|
+| `row` | 是 | string | — | — |
+| `rowCount` | 是 | number | — | — |
+| `tableCell` | 是 | string | column | rowKey, exact |
+| `rowByKey` | 是 | string | rowKey | exact |
 
 ### 网络（network）
 
-| 断言 | 需要 target | expected 类型 | 额外字段 |
-|---|---|---|---|
-| `requestMade` | 否 | string | withinMs |
-| `responseStatus` | 否 | number | pattern, withinMs |
-| `responseBody` | 否 | string | pattern, withinMs |
+| 断言 | 需要 target | expected 类型 | 必填字段 | 额外字段 |
+|---|---|---|---|---|
+| `requestMade` | 否 | string | — | withinMs |
+| `responseStatus` | 否 | number | — | pattern, withinMs |
+| `responseBody` | 否 | string | — | pattern, withinMs |
 
 ### 控制台（console）
 
-| 断言 | 需要 target | expected 类型 | 额外字段 |
-|---|---|---|---|
-| `noConsoleErrors` | 否 | boolean | since |
-| `consoleContains` | 否 | string | since |
+| 断言 | 需要 target | expected 类型 | 必填字段 | 额外字段 |
+|---|---|---|---|---|
+| `noConsoleErrors` | 否 | boolean | — | since |
+| `consoleContains` | 否 | string | — | since |
 
 ### 业务（business）
 
-| 断言 | 需要 target | expected 类型 | 额外字段 |
-|---|---|---|---|
-| `noBusinessError` | 否 | boolean | — |
-| `businessMessage` | 否 | string | — |
+| 断言 | 需要 target | expected 类型 | 必填字段 | 额外字段 |
+|---|---|---|---|---|
+| `noBusinessError` | 否 | boolean | — | — |
+| `businessMessage` | 否 | string | — | — |
+| `businessErrorEvidence` | 否 | string | — | pattern, maxEntries |
 
 ### 视觉（visual）
 
-| 断言 | 需要 target | expected 类型 | 额外字段 |
-|---|---|---|---|
-| `visual` | 否 | object | name, maxDiffRatio, threshold, clip, fullPage, update |
+| 断言 | 需要 target | expected 类型 | 必填字段 | 额外字段 |
+|---|---|---|---|---|
+| `visual` | 否 | object | — | name, maxDiffRatio, threshold, clip, fullPage, update |
 
 ### 自定义（custom）
 
-| 断言 | 需要 target | expected 类型 | 额外字段 |
-|---|---|---|---|
-| `predicate` | 否 | boolean | expression, argument |
+| 断言 | 需要 target | expected 类型 | 必填字段 | 额外字段 |
+|---|---|---|---|---|
+| `predicate` | 否 | boolean | — | expression, argument |
 
 ## 定位族
 

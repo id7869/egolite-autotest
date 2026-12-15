@@ -78,6 +78,7 @@ if (withEgo) {
     if (!up) { console.log('✖ 本地夹具站点未就绪'); ok = false; }
     else {
       ok = (await run('通用能力回归', process.execPath, ['scripts/generic-regression.mjs'], { env })) && ok;
+      ok = (await run('原生能力回归', process.execPath, ['scripts/native-regression.mjs'], { env })) && ok;
       ok = (await run('进阶套件', process.execPath,
         ['src/cli.mjs', 'suite', 'tests/fixtures/suite-advanced.json', '--concurrency', '2'], { env })) && ok;
     }

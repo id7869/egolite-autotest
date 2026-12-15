@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>原生能力验证</title>
+<style>
+  body { font-family: sans-serif; padding: 16px; }
+  table { border-collapse: collapse; margin: 8px 0; }
+  td, th { border: 1px solid #ccc; padding: 4px 8px; }
+</style>
+</head>
+<body>
+  <h1>原生能力验证</h1>
+
+  <div id="host"></div>
+
+  <div id="grid">
+  <table id="fixed">
+    <thead>
+      <tr><th>含税金额</th></tr>
+    </thead>
+    <tbody>
+      <tr rowid="1"><td>100</td></tr>
+    </tbody>
+  </table>
+  <table id="t">
+    <thead>
+      <tr><th>含税金额</th><th>金额</th><th>客户</th></tr>
+    </thead>
+    <tbody>
+      <tr rowid="1"><td>100</td><td>200</td><td>甲公司</td></tr>
+      <tr rowid="1"><td>100</td><td>200</td><td>甲公司</td></tr>
+      <tr rowid="2"><td>100</td><td>2000</td><td>乙公司</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <div class="box">
+    <input id="secretInput" aria-label="秘密输入">
+    <div id="status">初始</div>
+    <a id="newPageLink" href="child.html" target="_blank">打开新页</a>
+    <a id="downloadLink" href="data:text/plain,hello" download="report.txt">下载</a>
+    <button id="onlyFetch" type="button" role="button">只发请求</button>
+    <button id="kbOnly" type="button" role="button">键盘触发</button>
+    <div id="kbOut">idle</div>
+  </div>
+
+  <script>
+    const host = document.getElementById('host');
+    const root = host.attachShadow({ mode: 'open' });
+    root.innerHTML = '<button id="shadowBtn" type="button">影子按钮</button><span id="shadowText">影子内容</span>' +
+      '<label><input id="shadowCheck" type="checkbox"> 影子勾选</label>' +
+      '<label for="shadowInput">影子输入</label><input id="shadowInput">';
+    root.getElementById('shadowBtn').addEventListener('click', () => {
+      root.getElementById('shadowText').textContent = '影子已点击';
+    });
+    window.__pings = 0;
+    document.getElementById('onlyFetch').addEventListener('click', () => {
+      window.__pings += 1;
+      fetch('/data/customers.csv?ping=' + window.__pings).catch(() => undefined);
+    });
+    window.__kbClicks = 0;
+    document.getElementById('kbOnly').addEventListener('click', () => { window.__kbClicks += 1; });
+    document.getElementById('kbOnly').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') document.getElementById('kbOut').textContent = 'kb-fired';
+    });
+  </script>
+</body>
+</html>

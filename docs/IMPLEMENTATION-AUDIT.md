@@ -11,14 +11,14 @@
 |---|---|
 | **框架服务（方案 §3.1/§7.2）** | ✅ Node 独立进程 + HTTP API，端点与方案逐条对应 |
 | **核心执行链路** | ✅ NL 解析 → StepIR → ego 执行 → 断言 → 结果 → 报告 |
-| **通用能力面** | ✅ 80 动作 / 30 断言 / 12 定位族 / 14 错误分类 |
+| **通用能力面** | ✅ 85 动作 / 34 断言 / 12 定位族 / 20 错误分类 |
 | **机制层** | ✅ 数据驱动 / 套件钩子 / 重试分级 / 报告嵌图 / 并行 / 视觉基线 / iframe / 软断言 / 录制 / 视频 |
 | **P0 补齐清单** | **8/8 完成** |
 | **P1 补齐清单** | **6/6 完成** |
 | **P2 增强** | **4/4 完成（P2-1 受环境限制时诚实降级）** |
 | **工程化** | ✅ CI 工作流 + 本地门禁脚本 |
 
-**验证基线**：单测 **117** 项全绿；通用回归 103 步（102 通过 + 1 预期软失败）；进阶套件 2/2（并发 2）；skill 自检 5/5；HTTP 服务真机端到端通过。
+**验证基线**：单测 **166** 项全绿；通用回归 103 步（102 通过 + 1 预期软失败）；进阶套件 2/2（并发 2）；skill 自检 5/5；HTTP 服务真机端到端通过。
 
 **跨环境发布基线**：文本统一 LF 检出（`.gitattributes`）；Windows 默认 `core.autocrlf=true` 的干净克隆 `node scripts/ci-check.mjs` exit 0；CI 的 Ubuntu/Windows unit job 与本地门禁执行同一脚本；夹具站点为内置 Node 服务，不依赖 Python。
 
@@ -117,7 +117,7 @@
 ## 7. 复现验证
 
 ```bash
-# 单测（117 项）
+# 单测（166 项）
 node --test "tests/*.test.mjs"
 
 # CI 门禁（不含 ego）
@@ -255,7 +255,7 @@ node scripts/ci-check.mjs --with-ego → 全绿
 修复后基线：
 
 ```
-node --test "tests/*.test.mjs"      → 117 passed
+node --test "tests/*.test.mjs"      → 166 passed
 node scripts/generic-regression.mjs → 103 步：102 通过 + 1 预期软失败，0 失败
 node scripts/ci-check.mjs --with-ego → 全绿
 干净克隆（core.autocrlf=true）      → node scripts/ci-check.mjs → exit 0

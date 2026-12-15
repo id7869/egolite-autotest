@@ -10,7 +10,7 @@
 | S0-1 用例解析（真实 `资信开户.md`） | ✅ | `node src/cli.mjs plan <case.md>` → 15 步 + 2 预期 |
 | S0-2 资产层级（公共级/用例级、同名覆盖） | ✅ | `node src/cli.mjs assets <case.md>`；单测覆盖 |
 | S0-3 业务语义（参数化 + 展开） | ✅ | 单测全绿 |
-| S0-4 通用执行器（80 动作 / 30 断言） | ✅ | `node scripts/generic-regression.mjs` → 103 步（102 通过 + 1 预期软失败） |
+| S0-4 通用执行器（85 动作 / 34 断言） | ✅ | `node scripts/generic-regression.mjs` → 103 步（102 通过 + 1 预期软失败） |
 | S0-5 交互升级（DOM→鼠标→祖先→键盘） | ✅ | vxe radio 实测 R0 失败、R1 成功 |
 | S0-6 失败取证与错误分类（15 类） | ✅ | 失败步骤自动带 snapshot/元素清单/console/network |
 | S0-7 优雅降级 | ✅ | 截图不可用 → 快照 + `degraded` 标记 |
@@ -64,7 +64,7 @@ egolite-autotest/
 │     └─ runtime/                       # 运行在 ego 内的执行器
 │        ├─ executor.mjs                # 动作分发 + 交互升级 + 取证
 │        ├─ locator.mjs                 # 12 定位族解析
-│        ├─ assertions.mjs              # 30 断言实现
+│        ├─ assertions.mjs              # 34 断言实现
 │        └─ eval.mjs                    # 表达式求值兼容层
 ├─ scripts/
 │  ├─ generic-regression.mjs            # 通用能力回归（不依赖业务系统）
@@ -99,7 +99,7 @@ node src/cli.mjs suite tests/fixtures/suite.json --html report.html --json repor
 # 3b) 进阶能力（iframe / 软断言）+ 并行
 node src/cli.mjs suite tests/fixtures/suite-advanced.json --concurrency 2
 
-# 4) 单测（117 项）
+# 4) 单测（166 项）
 node --test "tests/*.test.mjs"
 
 # 4b) CI 门禁（本地，与 GitHub Actions 完全一致）

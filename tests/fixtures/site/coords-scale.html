@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>iframe 坐标</title>
+<style>
+  body { font-family: sans-serif; margin: 0; }
+  #frame { position: absolute; left: 200px; top: 100px; width: 300px; height: 200px; border: 20px solid #888; transform: scale(0.5); transform-origin: top left; }
+  #result { position: absolute; left: 10px; top: 60px; }
+</style></head>
+<body>
+  <iframe id="frame" src="coords-inner.html"></iframe>
+  <div id="result">idle</div>
+</body>
+</html>

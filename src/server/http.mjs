@@ -32,6 +32,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { buildPlan } from '../core/plan.mjs';
 import { validateSteps, capabilitySummary } from '../core/step-ir.mjs';
+import { collectSecrets, collectSecretNames, redactSecrets } from '../core/secrets.mjs';
 import { SessionManager, SessionError } from './sessions.mjs';
 import { resolveEgoBrowser } from '../ego/session.mjs';
 
@@ -130,7 +131,8 @@ export function createFrameworkServer(options = {}) {
       }
       if (['POST', 'PUT', 'PATCH'].includes(req.method ?? '')) {
         const ct = String(req.headers['content-type'] ?? '');
-        const hasBody = Number(req.headers['content-length'] ?? 0) > 0;
+        const hasBody = Number(req.headers['content-length'] ?? 0) > 0
+          || String(req.headers['transfer-encoding'] ?? '').toLowerCase().includes('chunked');
         // 只有带 body 的写请求才强制 JSON（finish/cancel 等空 body 端点无需 Content-Type）
         if (hasBody && !ct.toLowerCase().includes('application/json')) {
           throw Object.assign(new Error('写操作必须使用 application/json'), { code: 'UNSUPPORTED_MEDIA_TYPE', httpStatus: 415 });
@@ -219,6 +221,9 @@ function matchRoute(method, pathname) {
     ['POST', /^\/api\/sessions\/([^/]+)\/steps$/, sessionSteps],
     ['POST', /^\/api\/sessions\/([^/]+)\/finish$/, sessionFinish],
     ['POST', /^\/api\/sessions\/([^/]+)\/cancel$/, sessionCancel],
+    ['POST', /^\/api\/sessions\/([^/]+)\/resume$/, sessionResume],
+    ['POST', /^\/api\/sessions\/([^/]+)\/takeover$/, sessionTakeover],
+    ['POST', /^\/api\/sessions\/([^/]+)\/keep-pages$/, sessionKeepPages],
     ['GET', /^\/api\/sessions\/([^/]+)\/artifacts$/, sessionArtifacts],
     ['GET', /^\/api\/sessions\/([^/]+)\/plan$/, sessionPlan],
     ['POST', /^\/api\/workspace\/scan$/, workspaceScan],
@@ -289,7 +294,26 @@ async function getCase({ registry, params, query, workspaceRoot }) {
   return { body: { id: entry.id, relPath: entry.relPath, ...plan } };
 }
 
-async function promoteCase({ registry, params, body }) {
+/** 是否含任何非空字面量字符串（排除 {{...}} 引用/URL/定位字段），用于提示凭据可能未脱敏 */
+function hasValueSteps(steps) {
+  const STRUCTURAL = new Set(['id', 'action', 'intent', 'url', 'pattern', 'key', 'selector', 'text', 'role', 'name', 'testId', 'href', 'expression', 'eventType', 'expected', 'kind', 'property', 'phrase', 'media', 'timezoneId', 'locale', 'userAgent', 'permission', 'setting', 'origin', 'policy', 'scope', 'root', 'current', 'saveAs', 'path', 'dir', 'reason', 'description', 'dateTime', 'coordinate', 'nameContains', 'hasText']);
+  let found = false;
+  const visit = (node, key) => {
+    if (found || node === null || node === undefined) return;
+    if (typeof node === 'string') {
+      if (node.length === 0 || key && STRUCTURAL.has(key)) return;
+      if (/\{\{.*\}\}/.test(node)) return;
+      found = true;
+      return;
+    }
+    if (Array.isArray(node)) { node.forEach((v) => visit(v, key)); return; }
+    if (typeof node === 'object') for (const [k, v] of Object.entries(node)) visit(v, k);
+  };
+  (Array.isArray(steps) ? steps : []).forEach((s) => visit(s, null));
+  return found;
+}
+
+async function promoteCase({ registry, params, body, sessions }) {
   const entry = registry.get(params[0]);
   if (!entry) throw new SessionError('CASE_NOT_FOUND', `用例不存在：${params[0]}`);
   const steps = body?.steps;
@@ -297,6 +321,16 @@ async function promoteCase({ registry, params, body }) {
   if (!check.ok) {
     return { status: 422, body: { error: { code: 'STEPS_INVALID', message: 'StepIR 校验失败' }, issues: check.issues } };
   }
+  // 固化前脱敏：secrets 来源优先级 body.secrets > sessionId 会话内存 secrets > secretsFile。
+  let sessionSecrets = {};
+  if (body?.sessionId) {
+    const session = sessions.get(body.sessionId);
+    sessionSecrets = session?.options?.secrets ?? {};
+  }
+  const secrets = collectSecrets({ ...sessionSecrets, ...(body?.secrets ?? {}) }, { file: body?.secretsFile });
+  const safeSteps = Object.keys(secrets).length > 0 ? redactSecrets(steps, secrets) : steps;
+  const unresolvedSecrets = collectSecretNames(safeSteps);
+  const plaintextRisk = Object.keys(secrets).length === 0 && hasValueSteps(safeSteps);
   // 固化到用例同目录：<case>.plan.json（可重放计划）
   const planPath = entry.absPath.replace(/\.md$/i, '.plan.json');
   const plan = {
@@ -305,24 +339,60 @@ async function promoteCase({ registry, params, body }) {
     casePath: entry.relPath,
     name: body?.name ?? path.basename(entry.absPath, '.md'),
     generatedAt: new Date().toISOString(),
-    steps,
+    // 计划元数据：便于重放前检查环境/定位/缺陷
+    ...(body?.meta ? { meta: body.meta } : {}),
+    steps: safeSteps,
   };
   fs.writeFileSync(planPath, JSON.stringify(plan, null, 2), 'utf8');
-  return { body: { ok: true, planPath, caseId: entry.id } };
+  return {
+    body: {
+      ok: true,
+      planPath,
+      caseId: entry.id,
+      ...(unresolvedSecrets.length > 0 ? { secretRefs: unresolvedSecrets, note: '计划保留 {{secret:NAME}} 引用；重放时需提供 NL_EGO_SECRET_*' } : {}),
+      ...(plaintextRisk ? { warning: '未提供 secrets/sessionId：若步骤含已解析凭据，计划文件可能落明文' } : {}),
+    },
+  };
 }
 
-async function createSession({ sessions, registry, body }) {
+async function createSession({ sessions, registry, body, workspaceRoot }) {
   // 支持 caseId（方案 §7.2）或 casePath
   let casePath = body?.casePath ?? null;
+  let expectations = [];
+  let absPath = null;
   if (!casePath && body?.caseId) {
     const entry = registry.get(body.caseId);
     if (!entry) throw new SessionError('CASE_NOT_FOUND', `用例不存在：${body.caseId}`);
     casePath = entry.relPath;
+    absPath = entry.absPath;
+  } else if (casePath) {
+    absPath = path.isAbsolute(casePath) ? casePath : path.resolve(workspaceRoot, casePath);
+    // 边界：默认只允许工作区内的用例文件（防止读取任意本机 .md）
+    const rel = path.relative(workspaceRoot, absPath);
+    if (rel.startsWith('..') || path.isAbsolute(rel)) {
+      if (body?.allowExternalCasePath !== true) {
+        throw Object.assign(new Error(`casePath 超出工作区：${casePath}`), { code: 'CASE_OUTSIDE_WORKSPACE', httpStatus: 403 });
+      }
+    }
+    // 显式 casePath 必须存在（ad-hoc 会话请用 allowAdHoc:true 明确声明）
+    if (!fs.existsSync(absPath) && body?.allowAdHoc !== true) {
+      throw new SessionError('CASE_NOT_FOUND', `用例不存在：${casePath}`);
+    }
+  }
+  // 无论 caseId 还是 casePath，都从用例解析预期结果（覆盖率追踪依赖）
+  if (absPath) {
+    try {
+      if (fs.existsSync(absPath)) {
+        const plan = buildPlan(absPath, undefined, { workspaceRoot });
+        expectations = plan.expectations ?? [];
+      }
+    } catch {}
   }
   const created = sessions.create({
     casePath,
     spaceName: body?.spaceName ?? null,
     options: body?.options ?? {},
+    expectations,
   });
   // 方案 §7.2：建会话响应要返回真实 spaceId/page → 立即初始化 Space
   const view = await sessions.start(created.id);
@@ -343,7 +413,10 @@ async function sessionSnapshot({ sessions, params }) {
 
 async function sessionSteps({ sessions, params, body }) {
   const steps = body?.steps;
-  const check = validateSteps(steps);
+  // 依赖引用：同批 + 会话已提交步骤（含因 stopOnFailure 未执行的）都算已知
+  const session = sessions.get(params[0]);
+  const knownIds = [...new Set([...(session.steps ?? []).map((s) => s.id), ...(session.submittedSteps ?? []).map((s) => s.id)])];
+  const check = validateSteps(steps, { knownIds });
   if (!check.ok) {
     return { status: 422, body: { error: { code: 'STEPS_INVALID', message: 'StepIR 校验失败' }, issues: check.issues } };
   }
@@ -360,6 +433,18 @@ async function sessionFinish({ sessions, params }) {
 
 async function sessionCancel({ sessions, params }) {
   return { body: await sessions.cancel(params[0]) };
+}
+
+async function sessionResume({ sessions, params }) {
+  return { body: await sessions.resume(params[0]) };
+}
+
+async function sessionTakeover({ sessions, params }) {
+  return { body: await sessions.takeover(params[0]) };
+}
+
+async function sessionKeepPages({ sessions, params, body }) {
+  return { body: await sessions.setKeepPages(params[0], body?.pages ?? []) };
 }
 
 async function sessionPlan({ sessions, params, query }) {

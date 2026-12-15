@@ -46,6 +46,9 @@ lines.push('');
 lines.push('| 字段 | 作用 |');
 lines.push('|---|---|');
 lines.push('| `soft: true` | 软断言：失败不中断后续步骤；默认仍让用例判失败，`strictSoft:false` 可仅记录 |');
+lines.push('| `blocked` | 依赖未通过的步骤判 blocked；blocked 恒判未通过，不受 `strictSoft:false` 放宽 |');
+lines.push('| `dependsOn: ["s1"]` | 依赖同批前序或会话历史步骤；未执行/未通过 → blocked（未知 id 在校验期报 `STEP_DEPENDENCY_UNKNOWN`） |');
+lines.push('| `expectation: 0\|"文本"` | 断言步骤关联用例预期结果，用于报告覆盖率（仅 assert 步骤） |');
 lines.push('| `verify` | 交互效果判定与自动升级 R0→R3；不写时点击类动作使用默认效果探针（DOM/URL/网络/目标状态） |');
 lines.push('| `allowNoEffect: true` | 显式允许点击后无任何可观测效果（默认会判 `ACTION_NO_EFFECT`） |');
 lines.push('| `timeoutMs` / `ms` | 数字且非负；断言默认 5s、导航 20s |');
@@ -67,10 +70,10 @@ for (const [name, meta] of Object.entries(ASSERTIONS)) (aByGroup[meta.group] ??=
 for (const [group, items] of Object.entries(aByGroup)) {
   lines.push(`### ${ASSERTION_GROUPS[group] ?? group}（${group}）`);
   lines.push('');
-  lines.push('| 断言 | 需要 target | expected 类型 | 额外字段 |');
-  lines.push('|---|---|---|---|');
+  lines.push('| 断言 | 需要 target | expected 类型 | 必填字段 | 额外字段 |');
+  lines.push('|---|---|---|---|---|');
   for (const item of items) {
-    lines.push(`| \`${item.name}\` | ${item.target ? '是' : '否'} | ${item.expected} | ${item.optional?.join(', ') || '—'} |`);
+    lines.push(`| \`${item.name}\` | ${item.target ? '是' : '否'} | ${item.expected} | ${item.required?.join(', ') || '—'} | ${item.optional?.join(', ') || '—'} |`);
   }
   lines.push('');
 }

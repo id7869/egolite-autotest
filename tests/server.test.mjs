@@ -184,13 +184,15 @@ test('HTTP：health / meta / 404', async () => {
 
 test('HTTP：会话生命周期端到端', async () => {
   const root = tmpDir();
+  fs.mkdirSync(path.join(root, '测试用例'), { recursive: true });
+  fs.writeFileSync(path.join(root, '测试用例', 'demo.md'), '# 测试用例模板\n\n- 用例名称：demo\n- 被测地址：https://x/\n\n## 操作步骤\n\n1. 打开\n\n## 预期结果\n\n- ok\n', 'utf8');
   const app = createFrameworkServer({ workspaceRoot: root, runsRoot: path.join(root, 'runs'), port: 0, runner: fakeRunner(() => ({})) });
   const info = await app.listen();
   try {
     const created = await fetch(`${info.url}/api/sessions`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ casePath: 'demo.md' }),
+      body: JSON.stringify({ casePath: '测试用例/demo.md' }),
     }).then((r) => r.json());
     assert.ok(created.id);
 

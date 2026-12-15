@@ -11,6 +11,11 @@ Error: listen EADDRINUSE :::8788
 
 `/api/health` 显示 ego 不可用：未安装 ego lite，或 `EGO_BROWSER_EXE` 未指向 `ego-browser.exe`。
 
+## 续跑时提示 `UNRESOLVED_SECRET`
+
+会话不会持久化密钥值（只保存 `{{secret:NAME}}` 引用）。服务重启后续跑含密钥的批次时，
+需要重新提供 `NL_EGO_SECRET_*` / 密钥文件；这是 fail-closed 行为，不是凭据丢失。
+
 ## 会话 `waiting_human`
 
 会话里执行到 `handoff` 步骤后，控制权交给用户（Space 在 ego 窗口里）。

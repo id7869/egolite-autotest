@@ -48,6 +48,26 @@ export const ASSERTIONS = {
   // ---------------------------------------------------------------- 表格
   row: { group: 'table', target: true, expected: 'string', compare: 'equals' },
   rowCount: { group: 'table', target: true, expected: 'number', compare: 'equals' },
+  /** 按表头名定位列 + 多列键定位行，断言单元格值（vxe 固定列按 rowid 去重） */
+  tableCell: {
+    group: 'table',
+    target: true,
+    expected: 'string',
+    compare: 'contains',
+    required: ['column'],
+    optional: ['rowKey', 'exact'],
+  },
+  /** 按多列键定位行，断言整行文本包含 expected */
+  rowByKey: {
+    group: 'table',
+    target: true,
+    expected: 'string',
+    compare: 'contains',
+    required: ['rowKey'],
+    optional: ['exact'],
+  },
+  /** 断言当前活动标签的标题包含 expected */
+  tabActive: { group: 'page', target: false, expected: 'string', compare: 'contains' },
 
   // ---------------------------------------------------------------- 网络
   requestMade: { group: 'network', target: false, expected: 'string', compare: 'pattern', optional: ['withinMs'] },
@@ -61,6 +81,14 @@ export const ASSERTIONS = {
   // ---------------------------------------------------------------- 业务
   noBusinessError: { group: 'business', target: false, expected: 'boolean', compare: 'equals' },
   businessMessage: { group: 'business', target: false, expected: 'string', compare: 'contains' },
+  /** 业务断言失败时附带最近相关请求/响应（URL/状态码/响应体摘要）作为证据 */
+  businessErrorEvidence: {
+    group: 'business',
+    target: false,
+    expected: 'string',
+    compare: 'contains',
+    optional: ['pattern', 'maxEntries'],
+  },
 
   // ---------------------------------------------------------------- 视觉
   visual: { group: 'visual', target: false, expected: 'object', compare: 'equals', optional: ['name', 'maxDiffRatio', 'threshold', 'clip', 'fullPage', 'update'] },

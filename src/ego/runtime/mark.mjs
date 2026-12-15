@@ -57,8 +57,23 @@ export async function markBy(page, kind, candidate, options = {}) {
         }
       };
       walk(document, 0);
-      const findAll = (selector) => docs.flatMap((doc) => {
-        try { return [...doc.querySelectorAll(selector)]; } catch (e) { return []; }
+      // 同时遍历 open shadow root（微前端/组件库常见），不改变主文档优先级
+      const shadowRoots = [];
+      const walkShadow = (root, depth) => {
+        if (!root || depth > 4) return;
+        let els;
+        try { els = [...root.querySelectorAll('*')]; } catch (e) { return; }
+        for (const el of els) {
+          if (el.shadowRoot) {
+            shadowRoots.push(el.shadowRoot);
+            walkShadow(el.shadowRoot, depth + 1);
+          }
+        }
+      };
+      for (const doc of docs) walkShadow(doc, 0);
+      const roots = [...docs, ...shadowRoots];
+      const findAll = (selector) => roots.flatMap((root) => {
+        try { return [...root.querySelectorAll(selector)]; } catch (e) { return []; }
       });
 
       const c = p.candidate;
@@ -68,6 +83,12 @@ export async function markBy(page, kind, candidate, options = {}) {
       const matches = (text, wanted) => {
         const a = normalize(text);
         const b = normalize(wanted);
+        return exact ? a === b : a.includes(b);
+      };
+      // 文本归一：忽略大小写（与 ego 原生 text= 语义一致）
+      const ciMatches = (text, wanted) => {
+        const a = normalize(text).toLowerCase();
+        const b = normalize(wanted).toLowerCase();
         return exact ? a === b : a.includes(b);
       };
       const value = c.text ?? c.value ?? c.testId;
@@ -86,16 +107,19 @@ export async function markBy(page, kind, candidate, options = {}) {
         case 'title':
           hits = findAll('[title]').filter((el) => matches(el.getAttribute('title'), value));
           break;
+        case 'css':
+          hits = findAll(String(c.selector ?? ''));
+          break;
         case 'label': {
           hits = findAll('[aria-label]').filter((el) => matches(el.getAttribute('aria-label'), value));
           if (hits.length === 0) {
-            const labels = docs.flatMap((doc) => [...doc.querySelectorAll('label')])
+            const labels = roots.flatMap((root) => [...root.querySelectorAll('label')])
               .filter((el) => matches(el.textContent, value));
             for (const label of labels) {
               const forId = label.getAttribute('for');
-              const doc = label.ownerDocument;
-              if (forId) {
-                const ctl = doc.getElementById(forId);
+              const root = label.getRootNode?.() ?? label.ownerDocument;
+              if (forId && typeof root.getElementById === 'function') {
+                const ctl = root.getElementById(forId);
                 if (ctl) hits.push(ctl);
               }
               const inner = label.querySelector('input,textarea,select');
@@ -105,8 +129,8 @@ export async function markBy(page, kind, candidate, options = {}) {
           break;
         }
         case 'text': {
-          const leaves = findAll('body *').filter(
-            (el) => el.children.length === 0 && matches(el.textContent, value),
+          const leaves = roots.flatMap((root) => [...root.querySelectorAll('*')]).filter(
+            (el) => el.children.length === 0 && ciMatches(el.textContent, value),
           );
           hits = leaves.map((el) => el.closest('button,a,[role="button"],label,li,td,th') ?? el);
           break;
@@ -125,11 +149,17 @@ export async function markBy(page, kind, candidate, options = {}) {
           hits = findAll(selector);
           if (c.name !== undefined) {
             const wanted = normalize(c.name);
+            const contains = c.nameContains === true || c.exact === false;
             hits = hits.filter((el) => {
               const label = el.getAttribute('aria-label') ?? el.innerText ?? el.value ?? el.textContent ?? '';
               const t = normalize(label);
-              return c.exact === false ? t.includes(wanted) : t === wanted;
+              return contains ? t.includes(wanted) : t === wanted;
             });
+          }
+          if (c.hasText !== undefined) {
+            // hasText 始终按子串过滤（exact 只作用于 name）
+            const wanted = normalize(c.hasText).toLowerCase();
+            hits = hits.filter((el) => normalize(el.textContent).toLowerCase().includes(wanted));
           }
           break;
         }
@@ -148,6 +178,12 @@ export async function markBy(page, kind, candidate, options = {}) {
 
       hits = [...new Set(hits)].filter(visible);
       if (hits.length === 0) return { ok: false, code: 'LOCATOR_NOT_FOUND' };
+      // nth：显式选择第 N 个（-1 = 最后一个），用于消解同名多命中（如「资信开户申请」vs「(批量)」）
+      if (typeof c.nth === 'number') {
+        const idx = c.nth < 0 ? hits.length + c.nth : c.nth;
+        if (idx < 0 || idx >= hits.length) return { ok: false, code: 'LOCATOR_NTH_OUT_OF_RANGE', count: hits.length };
+        hits = [hits[idx]];
+      }
       if (hits.length > 1) return { ok: false, code: 'LOCATOR_AMBIGUOUS', count: hits.length };
       hits[0].setAttribute(attr, token);
       return { ok: true };

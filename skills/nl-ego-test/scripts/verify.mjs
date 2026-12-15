@@ -51,6 +51,7 @@ check('skill 参考文档', () => {
   const refs = [
     'nl-case-format.md', 'asset-hierarchy.md', 'semantics.md', 'step-ir.md',
     'error-categories.md', 'ego-pitfalls.md', 'human-handoff.md', 'evidence.md', 'troubleshooting.md',
+    'native-first.md',
   ];
   const missing = refs.filter((r) => !fs.existsSync(path.join(HERE, '..', 'references', r)));
   if (missing.length > 0) throw new Error(`缺少参考文档：${missing.join(', ')}`);

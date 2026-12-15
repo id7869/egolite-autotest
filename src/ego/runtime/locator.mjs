@@ -26,7 +26,7 @@ export class LocatorError extends Error {
  * @returns {Promise<{selector: string, css?: string, kind: string}>}
  */
 export async function resolveTarget(page, target, options = {}) {
-  const candidates = normalizeCandidates(target);
+  const candidates = normalizeCandidates(target).map(expandFrameCandidate);
   if (candidates.length === 0) throw new LocatorError('LOCATOR_EMPTY', '定位器为空');
   const failures = [];
   let ambiguous = null;
@@ -46,9 +46,21 @@ export async function resolveTarget(page, target, options = {}) {
   throw new LocatorError('LOCATOR_NOT_FOUND', `全部候选均未命中：${JSON.stringify(candidates)}`, { failures });
 }
 
+/** 目标可带 frame 字段限定 iframe 作用域：{ frame: {name|url|index|selector}, by: ... } */
+function expandFrameCandidate(candidate) {
+  if (candidate && candidate.frame && candidate.by !== 'frame') {
+    const { frame, ...inner } = candidate;
+    return { by: 'frame', ...(typeof frame === 'object' ? frame : {}), then: inner };
+  }
+  return candidate;
+}
+
 /** 解析为纯 CSS（断言/取值用）；role/xpath/href 等统一打标记 */
 export async function resolveCss(page, target, options = {}) {
   const resolved = await resolveTarget(page, target, options);
+  if (resolved.kind === 'ref' || String(resolved.selector ?? '').startsWith('@') || String(resolved.selector ?? '').startsWith('ref=')) {
+    throw new LocatorError('LOCATOR_UNSUPPORTED', 'ref 定位仅支持动作，断言请使用语义定位（role/label/text/css/testid）');
+  }
   if (resolved.css) return resolved.css;
   if (resolved.selector.startsWith('loc=css:')) return resolved.selector.slice('loc=css:'.length);
   if (resolved.selector.startsWith('loc=href:')) {
@@ -80,10 +92,27 @@ function cssEscapeString(value) {
 
 async function resolveCandidate(page, candidate, options = {}) {
   const by = candidate.by;
+  // ref：ego snapshot ref（"@21" / "ref=21"）直接交给原生动作，不做页面内匹配
+  if (candidate.ref !== undefined && (by === undefined || by === 'ref')) {
+    const raw = String(candidate.ref).trim();
+    const value = raw.startsWith('@') || raw.startsWith('ref=') ? raw : `@${raw}`;
+    return { selector: value, kind: 'ref' };
+  }
   switch (by) {
+    case 'ref': {
+      const raw = String(candidate.ref ?? candidate.value ?? '').trim();
+      const value = raw.startsWith('@') || raw.startsWith('ref=') ? raw : `@${raw}`;
+      return { selector: value, kind: 'ref' };
+    }
     case 'css':
+      if (typeof candidate.nth === 'number') {
+        return resolveByMark(page, { ...candidate, by: 'css' }, options);
+      }
       return { selector: `loc=css:${candidate.selector}`, css: candidate.selector, kind: 'css' };
     case 'href':
+      if (typeof candidate.nth === 'number') {
+        return resolveByMark(page, { ...candidate, by: 'href' }, options);
+      }
       return { selector: `loc=href:${candidate.href ?? candidate.value}`, kind: 'href' };
     case 'xpath':
       return { selector: `xpath=${candidate.selector}`, kind: 'xpath' };
@@ -196,6 +225,11 @@ async function resolveInFrame(page, candidate) {
       }
 
       hits = [...new Set(hits)];
+      if (typeof then.nth === 'number') {
+        const idx = then.nth < 0 ? hits.length + then.nth : then.nth;
+        if (idx < 0 || idx >= hits.length) return { ok: false, code: 'LOCATOR_NTH_OUT_OF_RANGE', count: hits.length };
+        hits = [hits[idx]];
+      }
       if (hits.length === 0) return { ok: false, code: 'LOCATOR_NOT_FOUND_IN_FRAME' };
       if (hits.length > 1) return { ok: false, code: 'LOCATOR_AMBIGUOUS_IN_FRAME', count: hits.length };
       hits[0].setAttribute(attr, token);
@@ -211,10 +245,16 @@ async function resolveInFrame(page, candidate) {
 
 async function resolveRole(page, candidate) {
   if (!candidate.role) throw new LocatorError('LOCATOR_INVALID', 'role 定位缺少 role');
+  // hasText / nth 需要页面内过滤，走 mark 通道（原生 loc=role 不支持文本子串组合）
+  if (candidate.hasText !== undefined || typeof candidate.nth === 'number') {
+    return resolveByMark(page, { ...candidate, by: 'role' }, {});
+  }
   if (candidate.name === undefined) {
     return { selector: `loc=role:${candidate.role}`, kind: 'role' };
   }
-  const op = candidate.exact === false ? '*=' : '=';
+  // nameContains:true 或 exact:false → 名称子串匹配
+  const contains = candidate.nameContains === true || candidate.exact === false;
+  const op = contains ? '*=' : '=';
   const selector = `loc=role:${candidate.role}[name${op}"${cssEscapeString(candidate.name)}"]`;
   return { selector, kind: 'role' };
 }
